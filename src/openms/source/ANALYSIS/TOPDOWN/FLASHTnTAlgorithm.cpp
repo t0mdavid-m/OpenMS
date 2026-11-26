@@ -492,6 +492,14 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "modifications (the default var_mod has terminal ones only: no effect). The log lists the kept candidates of these "
                      "windows (PrecursorLadderDelta).",
                      {"advanced"});
+  defaults_.setValue("tag_shift_dedup", "false",
+                     "The shifts a tag candidate is scored at (trial). 'false': one shift per tag occurrence on a side of the protein; the "
+                     "score is corrected for their number, so many tags that place the protein in the same way raise the correction. "
+                     "'true': the shifts of a side that agree within the tolerance are one shift (that of the tag with the smallest "
+                     "flanking mass), and the score is corrected for the distinct shifts. Sequence-tag and gapped-tag candidates. The log "
+                     "gives the mean and largest number of shifts per side before and after. The default gives the same results as before.",
+                     {"advanced"});
+  defaults_.setValidStrings("tag_shift_dedup", {"true", "false"});
   defaults_.setValue("candidate_score", "separate",
                      "The candidate score of sequence-tag and gapped-tag candidates. 'separate': each shift a tag implies is scored by the "
                      "masses on the residue sums of the tag's own ion series (chance from the residue density of the whole protein). "
@@ -728,6 +736,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   min_protein_hits_ = param_.getValue("min_protein_hits");
   protein_fdr_ = param_.getValue("protein_fdr");
   native_ = param_.getValue("native").toString() == "true";
+  tag_shift_dedup_ = param_.getValue("tag_shift_dedup").toString() == "true";
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
@@ -1949,6 +1958,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   mass_ladders.buildIndex(protein_seqs, param_.getValue("ion_type").toStringVector(), terminal_ladders_, use_precursor_ladders || native_rule, db,
                           terminal_mods, max_var_mod_count);
+  // tag_shift_dedup: shifts before, distinct shifts, sides, largest before, largest after
+  std::array<std::atomic<Size>, 5> shift_stats {};
   // candidate_score unified: per side, fragment mass minus residue sum of its ion types
   std::vector<double> prefix_offsets, suffix_offsets;
   for (const auto& [prefix, shift] : mass_ladders.getIonResidueShifts()) (prefix ? prefix_offsets : suffix_offsets).push_back(-shift);
@@ -2324,33 +2335,62 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       int* const n_best = by_entry ? &n_count : nullptr;
       int* const c_best = by_entry ? &c_count : nullptr;
       double n_score, c_score;
+      const bool seq = (Size)i < seq_count;
+      const double* ns = seq ? shift_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_shifts.data();
+      const double* nf = seq ? flank_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_flanks.data();
+      Size nn = seq ? seq_candidates[i].n_count : hit_shifts[i - seq_count].n_shifts.size();
+      const double* cs = seq ? shift_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_shifts.data();
+      const double* cf = seq ? flank_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_flanks.data();
+      Size cn = seq ? seq_candidates[i].c_count : hit_shifts[i - seq_count].c_shifts.size();
+      // tag_shift_dedup: the shifts of a side that agree within the tolerance are one shift (that of the smallest flanking mass, the
+      // most exact one), so that the correction counts the placements tried, not the tags that point at them
+      std::vector<double> merged[4];
+      if (tag_shift_dedup_)
+      {
+        auto merge = [&](const double*& shifts, const double*& flanks, Size& count, std::vector<double>& ms, std::vector<double>& mf) {
+          if (count == 0) return;
+          std::vector<Size> order(count);
+          std::iota(order.begin(), order.end(), (Size)0);
+          std::sort(order.begin(), order.end(), [&](Size l, Size r) { return shifts[l] != shifts[r] ? shifts[l] < shifts[r] : l < r; });
+          double first = 0;
+          for (Size o : order)
+          {
+            const double tol = protein_tol * 1e-6 * (std::abs(shifts[o]) + flanks[o]);
+            if (ms.empty() || shifts[o] - first > tol)
+            {
+              ms.push_back(shifts[o]);
+              mf.push_back(flanks[o]);
+              first = shifts[o];
+            }
+            else if (flanks[o] < mf.back())
+            {
+              ms.back() = shifts[o];
+              mf.back() = flanks[o];
+            }
+          }
+          shift_stats[0] += count;
+          shift_stats[1] += ms.size();
+          shift_stats[2]++;
+          Size seen = shift_stats[3].load();
+          while (count > seen && ! shift_stats[3].compare_exchange_weak(seen, count)) {}
+          seen = shift_stats[4].load();
+          while (ms.size() > seen && ! shift_stats[4].compare_exchange_weak(seen, ms.size())) {}
+          shifts = ms.data();
+          flanks = mf.data();
+          count = ms.size();
+        };
+        merge(ns, nf, nn, merged[0], merged[1]);
+        merge(cs, cf, cn, merged[2], merged[3]);
+      }
       if (unified_candidate_score_)
       {
-        const bool seq = (Size)i < seq_count;
-        const double* ns = seq ? shift_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_shifts.data();
-        const double* nf = seq ? flank_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_flanks.data();
-        const Size nn = seq ? seq_candidates[i].n_count : hit_shifts[i - seq_count].n_shifts.size();
-        const double* cs = seq ? shift_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_shifts.data();
-        const double* cf = seq ? flank_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_flanks.data();
-        const Size cn = seq ? seq_candidates[i].c_count : hit_shifts[i - seq_count].c_shifts.size();
         n_score = FLASHTaggerAlgorithm::scoreShiftsUnified(score_masses, pro_prefix[e], ns, nf, nn, protein_tol, prefix_offsets, plain_mass, n_best);
         c_score = FLASHTaggerAlgorithm::scoreShiftsUnified(score_masses, pro_suffix[e], cs, cf, cn, protein_tol, suffix_offsets, plain_mass, c_best);
       }
-      else if ((Size)i < seq_count)
-      {
-        const auto& c = seq_candidates[i];
-        n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[c.protein], pro_prefix_index[c.protein], shift_values.data() + c.n_first,
-                                                    flank_values.data() + c.n_first, c.n_count, protein_tol, plain_mass, n_best);
-        c_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_suffix[c.protein], pro_suffix_index[c.protein], shift_values.data() + c.c_first,
-                                                    flank_values.data() + c.c_first, c.c_count, protein_tol, plain_mass, c_best);
-      }
       else
       {
-        const auto& sh = hit_shifts[i - seq_count];
-        n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[sh.fasta_index], pro_prefix_index[sh.fasta_index], sh.n_shifts.data(),
-                                                    sh.n_flanks.data(), sh.n_shifts.size(), protein_tol, plain_mass, n_best);
-        c_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_suffix[sh.fasta_index], pro_suffix_index[sh.fasta_index], sh.c_shifts.data(),
-                                                    sh.c_flanks.data(), sh.c_shifts.size(), protein_tol, plain_mass, c_best);
+        n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[e], pro_prefix_index[e], ns, nf, nn, protein_tol, plain_mass, n_best);
+        c_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_suffix[e], pro_suffix_index[e], cs, cf, cn, protein_tol, plain_mass, c_best);
       }
       scores[i] = std::max(n_score, c_score);
       if (by_entry)
@@ -2789,6 +2829,13 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       if (native_margin_report_) collectMarginRows(dspecs[d].getScanNumber(), native_notes[d]);
     }
     if (native_margin_report_) logMarginRows("first");
+    if (tag_shift_dedup_ && shift_stats[2] > 0)
+    {
+      OPENMS_LOG_INFO << "Tag shifts per candidate side (cumulative): " << (Size)shift_stats[2] << " sides, mean "
+                      << StringUtils::number((double)shift_stats[0] / (double)shift_stats[2], 2) << " -> "
+                      << StringUtils::number((double)shift_stats[1] / (double)shift_stats[2], 2) << " distinct, largest " << (Size)shift_stats[3]
+                      << " -> " << (Size)shift_stats[4] << std::endl;
+    }
     if (with_precursor_ladders) mass_ladders.clearPrecursorWindows();
     if (native_rule)
     {
