@@ -492,12 +492,12 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "modifications (the default var_mod has terminal ones only: no effect). The log lists the kept candidates of these "
                      "windows (PrecursorLadderDelta).",
                      {"advanced"});
-  defaults_.setValue("tag_shift_dedup", "false",
-                     "The shifts a tag candidate is scored at (trial). 'false': one shift per tag occurrence on a side of the protein; the "
-                     "score is corrected for their number, so many tags that place the protein in the same way raise the correction. "
-                     "'true': the shifts of a side that agree within the tolerance are one shift (that of the tag with the smallest "
-                     "flanking mass), and the score is corrected for the distinct shifts. Sequence-tag and gapped-tag candidates. The log "
-                     "gives the mean and largest number of shifts per side before and after. The default gives the same results as before.",
+  defaults_.setValue("tag_shift_dedup", "true",
+                     "The shifts a tag candidate is scored at. 'true': the shifts that the tags of a side of the protein imply and that "
+                     "agree within the tolerance are one shift (that of the tag with the smallest flanking mass), and the candidate score "
+                     "is corrected for the number of distinct shifts, i.e. the placements tried. 'false': one shift per tag occurrence, "
+                     "so many tags that place the protein in the same way raise the correction (the behaviour before this option). "
+                     "Sequence-tag and gapped-tag candidates.",
                      {"advanced"});
   defaults_.setValidStrings("tag_shift_dedup", {"true", "false"});
   defaults_.setValue("candidate_score", "separate",
@@ -1958,8 +1958,6 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   mass_ladders.buildIndex(protein_seqs, param_.getValue("ion_type").toStringVector(), terminal_ladders_, use_precursor_ladders || native_rule, db,
                           terminal_mods, max_var_mod_count);
-  // tag_shift_dedup: shifts before, distinct shifts, sides, largest before, largest after
-  std::array<std::atomic<Size>, 5> shift_stats {};
   // candidate_score unified: per side, fragment mass minus residue sum of its ion types
   std::vector<double> prefix_offsets, suffix_offsets;
   for (const auto& [prefix, shift] : mass_ladders.getIonResidueShifts()) (prefix ? prefix_offsets : suffix_offsets).push_back(-shift);
@@ -2138,10 +2136,41 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       Size positions_first, tags_first;  // tags: in cand_tags
       Size tag_count;
       Size n_first, n_count, c_first, c_count; // shifts: in shift_values and flank_values
+      Size mn_first = 0, mn_count = 0, mc_first = 0, mc_count = 0; // tag_shift_dedup: its distinct shifts, in merged_shifts and merged_flanks
     };
     std::vector<SeqCandidate> seq_candidates;
     std::vector<Size> cand_positions, cand_tags;
     std::vector<double> shift_values, flank_values;
+    // tag_shift_dedup: the shifts of a side that agree within the tolerance are one shift (that of the smallest flanking mass, the most
+    // exact one), so that the correction of the candidate score counts the placements tried, not the tags that point at them. Merged
+    // once, where a candidate's shifts are collected; the candidate ranker keeps the shifts of every tag (its features were trained on them).
+    std::vector<double> merged_shifts, merged_flanks;
+    std::vector<Size> merge_order;
+    auto mergeShifts = [&](const double* shifts, const double* flanks, Size count, std::vector<double>& ms, std::vector<double>& mf) {
+      if (count == 0) return;
+      merge_order.resize(count);
+      std::iota(merge_order.begin(), merge_order.end(), (Size)0);
+      std::sort(merge_order.begin(), merge_order.end(), [&](Size l, Size r) { return shifts[l] != shifts[r] ? shifts[l] < shifts[r] : l < r; });
+      const Size start = ms.size();
+      double first = 0;
+      for (Size o : merge_order)
+      {
+        const double tol = protein_tol * 1e-6 * (std::abs(shifts[o]) + flanks[o]);
+        if (ms.size() == start || shifts[o] - first > tol)
+        {
+          ms.push_back(shifts[o]);
+          mf.push_back(flanks[o]);
+          first = shifts[o];
+        }
+        else if (flanks[o] < mf.back())
+        {
+          ms.back() = shifts[o];
+          mf.back() = flanks[o];
+        }
+      }
+    };
+    struct MergedSides { std::vector<double> n_shifts, n_flanks, c_shifts, c_flanks; };
+    std::vector<MergedSides> hit_merged; // per gapped candidate (hit_shifts)
     std::vector<ProteinHit> hits; // the gapped-tag candidates, which come after the sequence-tag ones
     std::vector<FLASHTaggerAlgorithm::ProteinShifts> hit_shifts; // in the order of hits
     if (sequence_stage && gapped_mode_ != "only" && tag_indices_of_scan != nullptr)
@@ -2251,6 +2280,15 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           flank_values.push_back(c_hits[c_order[k]].flank);
         }
         cand.c_count = shift_values.size() - cand.c_first;
+        if (tag_shift_dedup_)
+        {
+          cand.mn_first = merged_shifts.size();
+          mergeShifts(shift_values.data() + cand.n_first, flank_values.data() + cand.n_first, cand.n_count, merged_shifts, merged_flanks);
+          cand.mn_count = merged_shifts.size() - cand.mn_first;
+          cand.mc_first = merged_shifts.size();
+          mergeShifts(shift_values.data() + cand.c_first, flank_values.data() + cand.c_first, cand.c_count, merged_shifts, merged_flanks);
+          cand.mc_count = merged_shifts.size() - cand.mc_first;
+        }
         seq_candidates.push_back(cand);
       }
     }
@@ -2310,6 +2348,13 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         hit.setMetaValue(mi_gapped, (int)gapped_groups.size());
         gapped_groups.push_back(std::move(group));
         hits.push_back(std::move(hit));
+        if (tag_shift_dedup_)
+        {
+          MergedSides m;
+          mergeShifts(sh.n_shifts.data(), sh.n_flanks.data(), sh.n_shifts.size(), m.n_shifts, m.n_flanks);
+          mergeShifts(sh.c_shifts.data(), sh.c_flanks.data(), sh.c_shifts.size(), m.c_shifts, m.c_flanks);
+          hit_merged.push_back(std::move(m));
+        }
         hit_shifts.push_back(std::move(sh));
       }
     }
@@ -2342,45 +2387,20 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       const double* cs = seq ? shift_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_shifts.data();
       const double* cf = seq ? flank_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_flanks.data();
       Size cn = seq ? seq_candidates[i].c_count : hit_shifts[i - seq_count].c_shifts.size();
-      // tag_shift_dedup: the shifts of a side that agree within the tolerance are one shift (that of the smallest flanking mass, the
-      // most exact one), so that the correction counts the placements tried, not the tags that point at them
-      std::vector<double> merged[4];
-      if (tag_shift_dedup_)
+      if (tag_shift_dedup_) // the distinct shifts, merged where the candidate's shifts were collected
       {
-        auto merge = [&](const double*& shifts, const double*& flanks, Size& count, std::vector<double>& ms, std::vector<double>& mf) {
-          if (count == 0) return;
-          std::vector<Size> order(count);
-          std::iota(order.begin(), order.end(), (Size)0);
-          std::sort(order.begin(), order.end(), [&](Size l, Size r) { return shifts[l] != shifts[r] ? shifts[l] < shifts[r] : l < r; });
-          double first = 0;
-          for (Size o : order)
-          {
-            const double tol = protein_tol * 1e-6 * (std::abs(shifts[o]) + flanks[o]);
-            if (ms.empty() || shifts[o] - first > tol)
-            {
-              ms.push_back(shifts[o]);
-              mf.push_back(flanks[o]);
-              first = shifts[o];
-            }
-            else if (flanks[o] < mf.back())
-            {
-              ms.back() = shifts[o];
-              mf.back() = flanks[o];
-            }
-          }
-          shift_stats[0] += count;
-          shift_stats[1] += ms.size();
-          shift_stats[2]++;
-          Size seen = shift_stats[3].load();
-          while (count > seen && ! shift_stats[3].compare_exchange_weak(seen, count)) {}
-          seen = shift_stats[4].load();
-          while (ms.size() > seen && ! shift_stats[4].compare_exchange_weak(seen, ms.size())) {}
-          shifts = ms.data();
-          flanks = mf.data();
-          count = ms.size();
-        };
-        merge(ns, nf, nn, merged[0], merged[1]);
-        merge(cs, cf, cn, merged[2], merged[3]);
+        if (seq)
+        {
+          const auto& c = seq_candidates[i];
+          ns = merged_shifts.data() + c.mn_first; nf = merged_flanks.data() + c.mn_first; nn = c.mn_count;
+          cs = merged_shifts.data() + c.mc_first; cf = merged_flanks.data() + c.mc_first; cn = c.mc_count;
+        }
+        else
+        {
+          const auto& m = hit_merged[i - seq_count];
+          ns = m.n_shifts.data(); nf = m.n_flanks.data(); nn = m.n_shifts.size();
+          cs = m.c_shifts.data(); cf = m.c_flanks.data(); cn = m.c_shifts.size();
+        }
       }
       if (unified_candidate_score_)
       {
@@ -2829,13 +2849,6 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       if (native_margin_report_) collectMarginRows(dspecs[d].getScanNumber(), native_notes[d]);
     }
     if (native_margin_report_) logMarginRows("first");
-    if (tag_shift_dedup_ && shift_stats[2] > 0)
-    {
-      OPENMS_LOG_INFO << "Tag shifts per candidate side (cumulative): " << (Size)shift_stats[2] << " sides, mean "
-                      << StringUtils::number((double)shift_stats[0] / (double)shift_stats[2], 2) << " -> "
-                      << StringUtils::number((double)shift_stats[1] / (double)shift_stats[2], 2) << " distinct, largest " << (Size)shift_stats[3]
-                      << " -> " << (Size)shift_stats[4] << std::endl;
-    }
     if (with_precursor_ladders) mass_ladders.clearPrecursorWindows();
     if (native_rule)
     {
