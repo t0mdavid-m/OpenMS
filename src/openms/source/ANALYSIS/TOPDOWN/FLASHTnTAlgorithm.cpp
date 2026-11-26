@@ -434,7 +434,10 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "sequence tag. In every spectrum the min_protein_hits best proteins by the chance probability of their ladder (corrected for "
                      "the terminal forms tested on the protein) are characterized, anchored on the ladder.");
   defaults_.setValidStrings("terminal_ladders", {"true", "false"});
-  defaults_.setValue("precursor_ladders", "true",
+  defaults_.setValue("precursor_ladders", "auto",
+                     "'auto': on, but off with native (native spectra often have no precursor mass of the proteoform, and the sliding "
+                     "ladders read a protein from any start or end); 'true' and 'false' set it whatever the mode. Without native the "
+                     "default gives the same results as 'true'. "
                      "Candidate proteins from precursor-anchored ladders: in each MSn spectrum with a precursor mass, every stretch of a protein (between "
                      "non-standard residues) whose mass equals the precursor mass (within the MS1 deconvolution tolerance of the input, or "
                      "the MS2 one if the input has no MS1 spectra; isotope errors -1 to +1) is scored by the chance probability of the "
@@ -447,7 +450,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "they form their own FDR class (\"precursor ladder\"). Not used with protein_level_only. Without any precursor mass in the input, "
                      "results are unchanged; otherwise the PrSMs of this source can also change the others' results (the pooled protein-level null, "
                      "the best PrSM of a spectrum, proteoform clusters).");
-  defaults_.setValidStrings("precursor_ladders", {"true", "false"});
+  defaults_.setValidStrings("precursor_ladders", {"auto", "true", "false"});
   defaults_.setValue("search_cascade", "true",
                      "Search in two stages. true: stage 1 searches every spectrum with sequence tags and terminal and precursor ladders (those "
                      "that are on), which compete per spectrum as in a single stage; stage 2 searches with gapped tags only the spectra stage 1 did "
@@ -469,7 +472,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("native", "false",
                      "Native and targeted top-down (one or a few spectra, often several proteins per spectrum, no MS1 survey): the candidate "
                      "proteins of each source (sequence tags; sliding ladders, i.e. masses read as residue sums from any start or to any end of a "
-                     "protein, instead of terminal ladders; precursor ladders) are characterized when their candidate score "
+                     "protein, instead of terminal ladders; precursor ladders only with precursor_ladders true) are characterized when their candidate score "
                      "(-log10 of the chance probability of their matches) exceeds that of the best decoy candidate of the same source in the same "
                      "spectrum by 2.5 (at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
                      "determined mass, one per protein (the better one); without native, each spectrum reports its best PrSM only. Gapped tags "
@@ -699,7 +702,10 @@ void FLASHTnTAlgorithm::updateMembers_()
   undetermined_pseudo_decoys_ = param_.getValue("undetermined_pseudo_decoys");
   open_terminus_separate_ = param_.getValue("open_terminus_prsms").toString() == "separate";
   terminal_ladders_ = param_.getValue("terminal_ladders").toString() == "true";
-  precursor_ladders_ = param_.getValue("precursor_ladders").toString() == "true";
+  {
+    const std::string ladders = param_.getValue("precursor_ladders").toString();
+    precursor_ladders_ = ladders == "true" || (ladders == "auto" && param_.getValue("native").toString() != "true");
+  }
   search_cascade_ = param_.getValue("search_cascade").toString() == "true";
   decoy_precursor_ = param_.getValue("precursor_FDR").toString() == "true";
   one_proteoform_per_feature_ = param_.getValue("one_proteoform_per_feature").toString() == "true";
