@@ -480,6 +480,15 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(UniqueScore), so that a homolog of the spectrum's protein, which matches that protein's fragments, is not reported beside it. "
                      "Needs decoys in the database (DECOY prefix); without them, the candidates are chosen as without the option.");
   defaults_.setValidStrings("native", {"true", "false"});
+  defaults_.setValue("precursor_ladder_mods", 0,
+                     "Precursor ladders with unplaced variable modifications (trial). 0: a window of a protein is a hypothesis when its mass "
+                     "equals the precursor mass (with the terminal forms). n > 0: also when its mass plus the masses of up to n variable "
+                     "modifications that can sit anywhere (var_mod, ex:var_mod_file; at most max_var_mod_count) equals it; the site is not "
+                     "placed, so the ladder positions beyond it do not match. A positive value counts these windows with the others in the "
+                     "correction for the windows tried; a negative value (-n) corrects them for their own number. Needs such variable "
+                     "modifications (the default var_mod has terminal ones only: no effect). The log lists the kept candidates of these "
+                     "windows (PrecursorLadderDelta).",
+                     {"advanced"});
   defaults_.setValue("candidate_score", "separate",
                      "The candidate score of sequence-tag and gapped-tag candidates. 'separate': each shift a tag implies is scored by the "
                      "masses on the residue sums of the tag's own ion series (chance from the residue density of the whole protein). "
@@ -1896,6 +1905,42 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     }
     if (! terminal_mods.empty()) OPENMS_LOG_INFO << "Mass ladders read the termini also with: " << listed << std::endl;
   }
+  // precursor_ladder_mods: the distinct sums of up to n variable modifications without a terminal position
+  {
+    const int delta_mods = (int)param_.getValue("precursor_ladder_mods");
+    const int n_max = std::min(std::abs(delta_mods), max_var_mod_count);
+    if (n_max > 0)
+    {
+      std::vector<double> single, sums, frontier {0.0};
+      FLASHExtenderAlgorithm ex;
+      ex.setParameters(extender_param_);
+      const auto mod_masses = ex.getVariableModificationMasses();
+      const auto positions = ex.getVariableModificationPositions();
+      for (Size i = 0; i < mod_masses.size(); i++)
+      {
+        if (positions[i] == 0) single.push_back(mod_masses[i]);
+      }
+      for (int n = 0; n < n_max; n++)
+      {
+        std::vector<double> next;
+        for (double f : frontier) for (double m : single) next.push_back(f + m);
+        sums.insert(sums.end(), next.begin(), next.end());
+        frontier.swap(next);
+      }
+      std::sort(sums.begin(), sums.end());
+      std::vector<double> deltas;
+      for (double v : sums)
+      {
+        if (std::abs(v) < 1e-3 || (! deltas.empty() && v - deltas.back() < 1e-3)) continue;
+        deltas.push_back(v);
+      }
+      mass_ladders.setWindowDeltas(deltas, delta_mods < 0);
+      std::string listed;
+      for (double v : deltas) listed += " " + StringUtils::number(v, 4);
+      OPENMS_LOG_INFO << "Precursor ladders with unplaced modifications: " << deltas.size() << " masses (up to " << n_max << " of "
+                      << single.size() << " variable modifications" << (delta_mods < 0 ? ", own class" : ", pooled") << "):" << listed << std::endl;
+    }
+  }
   mass_ladders.buildIndex(protein_seqs, param_.getValue("ion_type").toStringVector(), terminal_ladders_, use_precursor_ladders || native_rule, db,
                           terminal_mods, max_var_mod_count);
   // candidate_score unified: per side, fragment mass minus residue sum of its ion types
@@ -2618,6 +2663,13 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           hit.setMetaValue(mi_pl_start, cand.window_start + 1 + db->entries[cand.protein].offset);
           hit.setMetaValue(mi_pl_end, cand.window_end + db->entries[cand.protein].offset);
           hit.setMetaValue(mi_pl_isotope, cand.isotope);
+          if (cand.delta != 0)
+          {
+#pragma omp critical(precursor_ladder_delta_log)
+            OPENMS_LOG_INFO << "\nPrecursorLadderDelta\t" << dspec.getScanNumber() << '\t' << (n == 0 ? "precursor" : "decoy precursor") << '\t'
+                            << fasta_entry[cand.protein].identifier << '\t' << cand.window_start + 1 << '\t' << cand.window_end << '\t'
+                            << StringUtils::number(cand.delta, 4) << '\t' << StringUtils::number(cand.score, 3) << std::endl;
+          }
           (n == 0 ? pl_out : decoy_pl_out).push_back(std::move(hit));
         }
       }

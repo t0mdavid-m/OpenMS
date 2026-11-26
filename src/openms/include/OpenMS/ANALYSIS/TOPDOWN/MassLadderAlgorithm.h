@@ -84,6 +84,7 @@ public:
     int window_start = -1;       ///< precursor ladders: the window is residues window_start..window_end-1 (0-based); -1 for terminal ladders
     int window_end = -1;
     int isotope = 0;             ///< precursor ladders: the isotope error (-1, 0, 1) at which the window mass equals the precursor mass
+    double delta = 0;            ///< precursor ladders: the mass of unplaced variable modifications its window was accepted with (0: none)
     int n_mod = -1;              ///< the terminal modification (index into those of buildIndex) its N-terminal side was read with; -1 none
     int c_mod = -1;              ///< the same for its C-terminal side
   };
@@ -225,6 +226,16 @@ public:
     return ion_residue_shifts_;
   }
 
+  /// Precursor ladders with unplaced modifications: a window is also a hypothesis when its mass plus one of @p deltas (distinct, not 0)
+  /// equals the precursor mass, unmodified or with a terminal form that starts at the protein N-terminus. Its ladders are read without
+  /// the modification, so positions beyond its site do not match. @p own_class: these windows are corrected for their own number, the
+  /// others for theirs; otherwise all for their sum. Set before preparePrecursorWindows.
+  void setWindowDeltas(const std::vector<double>& deltas, bool own_class)
+  {
+    window_deltas_ = deltas;
+    delta_own_class_ = own_class;
+  }
+
   Size getSegmentCount() const
   {
     return segments_.size();
@@ -306,6 +317,8 @@ private:
     bool protein_start = false;
   };
   std::vector<WindowForm> window_forms_;
+  std::vector<double> window_deltas_; ///< setWindowDeltas
+  bool delta_own_class_ = false;
   /// precursor ladders: per protein, its segment that starts at residue 0 (-1: none, its first residue is not a standard one)
   std::vector<long> protein_start_segment_;
   /// precursor ladders: the runs of standard residues of the database
