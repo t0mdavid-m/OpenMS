@@ -227,6 +227,8 @@ private:
   bool one_proteoform_per_feature_ = true;
   /// native and targeted runs: candidates of every source chosen by the decoy margin of their spectrum, every candidate's PrSM reported
   bool native_ = false;
+  /// native: log the best target and decoy candidate scores per spectrum, round and source (native_margin_report)
+  bool native_margin_report_ = false;
   double decoy_factor_ = 0, pro_fdr_ = 1;
   /// how many nodes (massses) will be used
   /// at most this many masses (best Qscore first) per spectrum are used: 400, lysate MS2 spectra rarely have this many masses; no cap with

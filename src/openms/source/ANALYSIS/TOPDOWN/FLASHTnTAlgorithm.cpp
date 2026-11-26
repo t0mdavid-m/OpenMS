@@ -480,6 +480,15 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(UniqueScore), so that a homolog of the spectrum's protein, which matches that protein's fragments, is not reported beside it. "
                      "Needs decoys in the database (DECOY prefix); without them, the candidates are chosen as without the option.");
   defaults_.setValidStrings("native", {"true", "false"});
+  defaults_.setValue("native_margin_report", "false",
+                     "With native: log one line per spectrum, search round and source (sequence tags, sliding ladders, precursor ladders), "
+                     "starting with 'NativeMargin' and tab-separated: scan, round (first or residual), source, candidates, best target score "
+                     "(-1: no target candidate), best decoy score, whether a decoy candidate was found (0: its score is taken from the last "
+                     "ranked candidate, or 0), the candidates kept, the margin a candidate needs and the stricter margin of a sliding ladder "
+                     "with an undetermined terminus. For checks of the decoy margin (targets and decoys beyond each other by the margin "
+                     "in searches of null databases). The search and the output files are unchanged.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_margin_report", {"true", "false"});
   defaults_.setValue("precursor_FDR", "false",
                      "Error control of MS1 precursor masses by decoy precursors (FLASHDeconv -FD:precursor_FDR). With false (the default), no "
                      "decoy precursors. With true, spectra whose PrSM took its mass from MS1 are searched again with the decoy precursor mass of "
@@ -694,6 +703,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   min_protein_hits_ = param_.getValue("min_protein_hits");
   protein_fdr_ = param_.getValue("protein_fdr");
   native_ = param_.getValue("native").toString() == "true";
+  native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
   // keeps one path per mode, chosen among equal scores by the smaller modification mass without looking at the raw spectrum (a native
@@ -1916,15 +1926,46 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     has_target_proteins |= is_target_entry[i] != 0;
   }
   bool target_round = false;
+  // native_margin_report: the rows of nativeCut travel in the spectrum's note behind '\x1f' and are collected per search round
+  std::vector<std::pair<int, std::string>> margin_rows;
+  auto collectMarginRows = [&](int scan, std::string& note) {
+    if (note.find('\x1f') == std::string::npos) return;
+    std::string plain;
+    std::vector<std::string> rows;
+    for (Size i = 0; i < note.size(); i++)
+    {
+      if (note[i] != '\x1f') { plain += note[i]; continue; }
+      const auto end = std::min(note.find('\x1e', i), note.size());
+      rows.push_back(note.substr(i + 1, end - i - 1));
+      i = end;
+    }
+    note.swap(plain);
+#pragma omp critical(native_margin_rows)
+    for (auto& row : rows) margin_rows.emplace_back(scan, std::move(row));
+  };
+  auto logMarginRows = [&](const std::string& round) {
+    std::stable_sort(margin_rows.begin(), margin_rows.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    // a line of its own first: the progress line before it has no line end
+    OPENMS_LOG_INFO << "\n# NativeMargin columns: scan, round, source, candidates, best target, best decoy, decoy found, kept, margin, "
+                       "margin of a sliding ladder with an undetermined terminus (" << margin_rows.size() << " rows)" << std::endl;
+    for (const auto& [scan, row] : margin_rows)
+    {
+      OPENMS_LOG_INFO << "NativeMargin\t" << scan << '\t' << round << '\t' << row << '\t'
+                      << StringUtils::number(run_margin, 3) << '\t' << StringUtils::number(native_margin + run_margin, 3) << std::endl;
+    }
+    margin_rows.clear();
+  };
   // @p truncated: the ranking stopped at native_ladder_top, so a decoy missing from it scored at most the last candidate's score
   auto nativeCut = [&](auto& cands, auto score_of, auto protein_of, bool truncated, int source, std::string& note, std::vector<double>& margins) {
     auto is_decoy = [&](const auto& c) { return StringUtils::hasPrefix(fasta_entry[protein_of(c)].identifier, "DECOY"); };
     std::stable_sort(cands.begin(), cands.end(), [&](const auto& a, const auto& b) { return score_of(a) > score_of(b); });
-    double best_decoy = -1;
+    double best_decoy = -1, best_target = -1;
     for (const auto& c : cands)
     {
       if (is_decoy(c)) { best_decoy = std::max(best_decoy, (double)score_of(c)); }
+      else { best_target = std::max(best_target, (double)score_of(c)); }
     }
+    const bool decoy_found = best_decoy >= 0;
     if (best_decoy < 0) best_decoy = truncated && ! cands.empty() ? (double)score_of(cands.back()) : 0.0;
     const Size n = cands.size();
     std::remove_reference_t<decltype(cands)> kept;
@@ -1953,6 +1994,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     native_kept[source] += kept.size();
     note += "; " + native_sources[source] + ": " + StringUtils::toStr(n) + " candidates, best decoy " + StringUtils::number(best_decoy, 1) + ", kept " +
             StringUtils::toStr(kept.size()) + names;
+    if (native_margin_report_)
+    {
+      note += '\x1f' + native_sources[source] + '\t' + StringUtils::toStr(n) + '\t' + StringUtils::number(best_target, 3) + '\t' +
+                     StringUtils::number(best_decoy, 3) + '\t' + (decoy_found ? "1" : "0") + '\t' + StringUtils::toStr(kept.size()) + '\x1e';
+    }
     cands.swap(kept);
   };
   // A mass-ladder candidate as a protein hit; its ladders become tags (@p gtags) spanning them, with the lowest mass as flanking mass. The
@@ -2656,7 +2702,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       searchCandidates(dspecs[d], tag_it == scan_to_tag_indices.end() ? nullptr : &tag_it->second, no_exclusion, with_precursor_ladders, stage,
                        spec_hits[d], spec_ladder_hits[d], spec_pl_hits[d], spec_decoy_pl_hits[d], spec_gapped_tags[d], spec_pl_windows[d],
                        native_notes[d], native_rule ? &sliding_of[d] : nullptr);
+      if (native_margin_report_) collectMarginRows(dspecs[d].getScanNumber(), native_notes[d]);
     }
+    if (native_margin_report_) logMarginRows("first");
     if (with_precursor_ladders) mass_ladders.clearPrecursorWindows();
     if (native_rule)
     {
@@ -4034,7 +4082,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           std::string note; // the native note of the first search is the one logged
           searchCandidates(residual[d], &residual_tags[d], excluded[d], false, 0, r_hits[d], r_ladder_hits[d], r_pl_hits[d], r_decoy_pl_hits[d],
                            r_gapped_tags[d], r_windows[d], note, native_rule ? &r_sliding[d] : nullptr);
+          if (native_margin_report_) collectMarginRows(dspecs[d].getScanNumber(), note);
         }
+        if (native_margin_report_) logMarginRows("residual");
         std::vector<ProteinHit> r_candidates, r_ladder_candidates;
         std::vector<std::pair<Size, Size>> r_ranges(dspecs.size(), {0, 0}), r_ladder_ranges(dspecs.size(), {0, 0});
         int with_candidates = 0;
