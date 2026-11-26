@@ -21,6 +21,7 @@
 #include <OpenMS/FORMAT/FASTAFile.h>
 #include <OpenMS/FORMAT/FLASHDeconvSpectrumFile.h>
 #include <OpenMS/FORMAT/FLASHTnTFile.h>
+#include <OpenMS/FORMAT/FileHandler.h>
 #include <OpenMS/FORMAT/FileTypes.h>
 #include <OpenMS/FORMAT/MzMLFile.h>
 #include <OpenMS/FORMAT/UniPEFFConverter.h>
@@ -178,6 +179,17 @@ protected:
                           "profile spectra are deconvolved (-in) and scored (-in, -in_raw) as profile mzML spectra are.\n"
                           "Recognised by the .raw extension; mzML and Bruker .d inputs ignore the option. The default gives the same results as before.", false);
     setValidStrings_("raw_spectra", {"centroid", "profile"});
+    registerStringOption_("raw_annotation_spectra", "<choice>", "same",
+                          "Spectra of a Thermo .raw file that the raw-spectrum scoring and annotation use, when they should differ from the "
+                          "spectra searched (-raw_spectra):\n"
+                          "- same: those of -raw_spectra.\n"
+                          "- centroid, profile: as in -raw_spectra, for the annotation only. With a .raw -in and a setting other than "
+                          "-raw_spectra, the MSn spectra of -in are read a second time for the annotation (e.g. -raw_spectra centroid "
+                          "-raw_annotation_spectra profile: Thermo's centroids are deconvolved and searched, the acquired profile scans are "
+                          "scored); with -in_raw it sets how a .raw -in_raw is read.\n"
+                          "Recognised by the .raw extension; other inputs ignore the option. The default gives the same results as before.",
+                          false, true);
+    setValidStrings_("raw_annotation_spectra", {"same", "centroid", "profile"});
 
     registerOutputFile_("out_pro", "<file>", "", "Output proteoform-level tsv file containing proteoform IDs. ", true);
     setValidFormats_("out_pro", ListUtils::create<std::string>("tsv"));
@@ -318,6 +330,8 @@ protected:
     // reading mzMLs with m/z and rt criteria.
 
     const bool thermo_profile = getStringOption_("raw_spectra") == "profile";
+    const std::string annotation_spectra = getStringOption_("raw_annotation_spectra");
+    const bool annotation_profile = annotation_spectra == "same" ? thermo_profile : annotation_spectra == "profile";
     FLASHHelperClasses::loadExperiment(in_file, map, mzml.getOptions(), log_type_, thermo_profile);
 
     // A raw mzML (no spectrum with FLASHDeconv's deconvolved masses) is deconvolved here, as FLASHDeconv does before writing its
@@ -340,10 +354,19 @@ protected:
         return native_ids.empty() ? -1 : SpectrumLookup::extractScanNumber(native_ids.back(), type_accession);
       };
       // scan numbers from the native IDs; if an MSn spectrum has none, every spectrum's index + 1 instead (unless its native ID has one)
-      const bool from_index = std::any_of(map.begin(), map.end(), [&](const MSSpectrum& spec) { return spec.getMSLevel() >= 2 && scanOf(spec) < 0; });
-      for (Size i = 0; i < map.size(); i++)
+      // -raw_annotation_spectra other than the spectra searched: the MSn spectra of a .raw -in read again for the annotation
+      MSExperiment annotation_map;
+      const bool reread = annotation_profile != thermo_profile && FileHandler::getTypeByFileName(in_file) == FileTypes::RAW;
+      if (reread)
       {
-        const auto& spec = map[i];
+        FLASHHelperClasses::loadExperiment(in_file, annotation_map, mzml.getOptions(), log_type_, annotation_profile);
+        OPENMS_LOG_INFO << "Raw annotation spectra: -in read again as " << (annotation_profile ? "profile" : "centroid") << endl;
+      }
+      const MSExperiment& raw_source = reread ? annotation_map : map;
+      const bool from_index = std::any_of(raw_source.begin(), raw_source.end(), [&](const MSSpectrum& spec) { return spec.getMSLevel() >= 2 && scanOf(spec) < 0; });
+      for (Size i = 0; i < raw_source.size(); i++)
+      {
+        const auto& spec = raw_source[i];
         if (spec.getMSLevel() < 2) continue;
         int scan = scanOf(spec);
         if (scan < 0)
@@ -378,6 +401,7 @@ protected:
     tnt_param.remove("peff_mod_masses");
     tnt_param.remove("in_raw");
     tnt_param.remove("raw_spectra");
+    tnt_param.remove("raw_annotation_spectra");
     tnt_param.removeAll("fd:");
     tnt_param.remove("out_tag");
     tnt_param.remove("out_prsm");
@@ -607,8 +631,8 @@ protected:
     }
     else if (! in_raw.empty())
     {
-      tnt.setRawSpectrumLoader([&in_raw, thermo_profile](const std::set<int>& scans, std::map<int, MSSpectrum>& spectra) {
-        FLASHAnnotatorAlgorithm::loadSpectra(in_raw, scans, spectra, thermo_profile);
+      tnt.setRawSpectrumLoader([&in_raw, annotation_profile](const std::set<int>& scans, std::map<int, MSSpectrum>& spectra) {
+        FLASHAnnotatorAlgorithm::loadSpectra(in_raw, scans, spectra, annotation_profile);
       });
     }
     tnt.run(map, fasta_entry, peff ? &database : nullptr);
