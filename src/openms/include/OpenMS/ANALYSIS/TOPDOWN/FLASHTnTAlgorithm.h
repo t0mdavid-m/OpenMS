@@ -233,6 +233,8 @@ private:
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once
   bool tag_shift_dedup_ = false;
+  /// tag_window: 0 flank, 1 plain, 2 diff (FLASHTaggerAlgorithm::scoreShifts)
+  int tag_window_ = 0;
   double decoy_factor_ = 0, pro_fdr_ = 1;
   /// how many nodes (massses) will be used
   /// at most this many masses (best Qscore first) per spectrum are used: 400, lysate MS2 spectra rarely have this many masses; no cap with

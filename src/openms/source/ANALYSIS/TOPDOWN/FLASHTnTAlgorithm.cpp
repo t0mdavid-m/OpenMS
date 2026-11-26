@@ -500,6 +500,14 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "Sequence-tag and gapped-tag candidates.",
                      {"advanced"});
   defaults_.setValidStrings("tag_shift_dedup", {"true", "false"});
+  defaults_.setValue("tag_window", "flank",
+                     "The tolerance window of a mass m in the tag candidate score, at a shift implied by a tag of flanking mass f (x: m "
+                     "shifted) (trial). 'flank': tol x (max(m, x) + f), the errors of the mass and of the tag's flanking mass added. "
+                     "'plain': tol x max(m, x). 'diff': tol x max(|m - f|, 1000 Da), the error of the difference of two masses of one "
+                     "spectrum under a common calibration error. The chance of a match uses the same window. The default gives the same "
+                     "results as before.",
+                     {"advanced"});
+  defaults_.setValidStrings("tag_window", {"flank", "plain", "diff"});
   defaults_.setValue("candidate_score", "separate",
                      "The candidate score of sequence-tag and gapped-tag candidates. 'separate': each shift a tag implies is scored by the "
                      "masses on the residue sums of the tag's own ion series (chance from the residue density of the whole protein). "
@@ -736,6 +744,10 @@ void FLASHTnTAlgorithm::updateMembers_()
   min_protein_hits_ = param_.getValue("min_protein_hits");
   protein_fdr_ = param_.getValue("protein_fdr");
   native_ = param_.getValue("native").toString() == "true";
+  {
+    const std::string w = param_.getValue("tag_window").toString();
+    tag_window_ = w == "plain" ? 1 : w == "diff" ? 2 : 0;
+  }
   tag_shift_dedup_ = param_.getValue("tag_shift_dedup").toString() == "true";
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
@@ -2409,8 +2421,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       }
       else
       {
-        n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[e], pro_prefix_index[e], ns, nf, nn, protein_tol, plain_mass, n_best);
-        c_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_suffix[e], pro_suffix_index[e], cs, cf, cn, protein_tol, plain_mass, c_best);
+        n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[e], pro_prefix_index[e], ns, nf, nn, protein_tol, plain_mass, n_best, tag_window_);
+        c_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_suffix[e], pro_suffix_index[e], cs, cf, cn, protein_tol, plain_mass, c_best, tag_window_);
       }
       scores[i] = std::max(n_score, c_score);
       if (by_entry)

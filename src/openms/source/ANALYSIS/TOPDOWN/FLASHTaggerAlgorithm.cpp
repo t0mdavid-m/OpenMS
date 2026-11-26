@@ -782,7 +782,7 @@ double bestShiftScore(std::vector<ShiftCount>& counted, int* best_count)
 // length (more residue sums to land on, more tag positions to try): in a native spectrum with ~240 masses, decoys of 1000-1500
 // residues scored 77 on average vs 52 for those under 700, so long noise proteins outranked real ones.
 double FLASHTaggerAlgorithm::scoreShifts(const std::vector<double>& masses, const std::vector<double>& residue_sums, const double* shifts,
-                                         const double* flanks, Size count, double tol_ppm, double density_mass, int* best_count)
+                                         const double* flanks, Size count, double tol_ppm, double density_mass, int* best_count, int window)
 {
   if (best_count != nullptr) *best_count = 0;
   if (count == 0 || residue_sums.size() < 2) return 0.0;
@@ -800,7 +800,7 @@ double FLASHTaggerAlgorithm::scoreShifts(const std::vector<double>& masses, cons
     for (Size k = 0; k < masses.size(); k++)
     {
       const double target = masses[k] + shifts[j];
-      const double margin = tol_ppm * 1e-6 * (std::max(masses[k], target) + flanks[j]);
+      const double margin = tol_ppm * 1e-6 * (window == 2 ? std::max(std::abs(masses[k] - flanks[j]), 1000.0) : std::max(masses[k], target) + (window == 1 ? 0.0 : flanks[j]));
       if (target < -margin || target > protein_mass + margin) continue;
       lambda += std::min(1.0, 2.0 * margin * density);
       const double low = target - margin;
@@ -907,13 +907,13 @@ void FLASHTaggerAlgorithm::indexResidueSums(const std::vector<double>& residue_s
 // past at most two sums (no residue is lighter than 32 Da), without a branch that depends on the masses.
 double FLASHTaggerAlgorithm::scoreShifts(const std::vector<double>& masses, const std::vector<double>& residue_sums,
                                          const std::vector<std::uint32_t>& sum_index, const double* shifts, const double* flanks, Size count,
-                                         double tol_ppm, double density_mass, int* best_count)
+                                         double tol_ppm, double density_mass, int* best_count, int window)
 {
   // the index of other sums (not of the same size and maximum) is not used
   if (sum_index.empty() || residue_sums.size() < 2 || ! (residue_sums.back() >= 0 && residue_sums.back() < 1e12)
       || sum_index.size() != (Size)(residue_sums.back() * sum_bucket_inverse) + 1 || sum_index.back() >= residue_sums.size())
   {
-    return scoreShifts(masses, residue_sums, shifts, flanks, count, tol_ppm, density_mass, best_count);
+    return scoreShifts(masses, residue_sums, shifts, flanks, count, tol_ppm, density_mass, best_count, window);
   }
   if (best_count != nullptr) *best_count = 0;
   if (count == 0) return 0.0;
@@ -932,7 +932,7 @@ double FLASHTaggerAlgorithm::scoreShifts(const std::vector<double>& masses, cons
     for (Size k = 0; k < masses.size(); k++)
     {
       const double target = masses[k] + shifts[j];
-      const double margin = tol_ppm * 1e-6 * (std::max(masses[k], target) + flanks[j]);
+      const double margin = tol_ppm * 1e-6 * (window == 2 ? std::max(std::abs(masses[k] - flanks[j]), 1000.0) : std::max(masses[k], target) + (window == 1 ? 0.0 : flanks[j]));
       if (target < -margin || target > protein_mass + margin) continue;
       lambda += std::min(1.0, 2.0 * margin * density);
       const double low = target - margin;
