@@ -33,6 +33,7 @@
 #include <fstream>
 #include <set>
 #include <unordered_map>
+#include <unordered_set>
 #include <limits>
 #if defined(__GLIBC__)
   #include <malloc.h>
@@ -108,7 +109,11 @@ protected:
 
     registerInputFile_("db", "<file>", "",
                        "Protein database. Three formats, recognised from the file content (else from the file name):\n"
-                       "- FASTA (e.g. .fasta, .fa): one entry per protein. The file must contain the decoys (accessions with the prefix DECOY_).\n"
+                       "- FASTA (e.g. .fasta, .fa): one entry per protein. An entry whose accession starts with DECOY is a decoy and is used as given. "
+                       "A target without a decoy in the file (DECOY_ + its accession) gets one for this run: its residues shuffled, the first "
+                       "two kept, with a fixed seed. Needs nothing: a file without decoys is enough, and it gives the same search as the file "
+                       "DecoyDatabase writes from it with -method shuffle -enzyme 'no cleavage' (seed 1); a file with all its decoys is "
+                       "searched unchanged. The log reports the number of decoys generated.\n"
                        "- PEFF, PSI Extended FASTA (first line '# PEFF', or .peff; e.g. written by UniPEFF -annotation_identifiers): every annotated "
                        "proteoform is a database entry, i.e. each processed form of a protein (full length, mature chains, without the initiator Met, "
                        "signal, transit peptide or propeptide) with up to -peff_max_mods annotated modification units fixed on it (\\ModResPsi, "
@@ -126,7 +131,7 @@ protected:
 
     registerInputFile_("target", "<file>", "",
                        "Target proteins: a FASTA file with the proteins known to be in the sample (e.g. the purified protein or a construct), "
-                       "without decoys. Needs a FASTA -db with decoys, which measures chance. A target protein whose sequence is in -db is that "
+                       "without decoys. Needs a FASTA -db, whose decoys (of the file, or generated) measure chance. A target protein whose sequence is in -db is that "
                        "entry; any other is added to the database for this run with a decoy of its own (its residues shuffled, the first two "
                        "kept). The search itself is unchanged: a target protein is identified by the same rule as any other protein. With "
                        "-native, a target protein that the search did not report in a spectrum is characterized there all the same, from its "
@@ -458,6 +463,36 @@ protected:
     {
       FASTAFile fasta_file;
       fasta_file.load(in_db, fasta_entry);
+      // A target without a decoy in the file (DECOY_ + its identifier) gets one, as DecoyDatabase makes a protein decoy (-method shuffle,
+      // -enzyme 'no cleavage', seed 1): the residues shuffled, the first two kept, placed right after its target. Decoys of the file
+      // are used as given, so a file with all its decoys is searched as before.
+      std::unordered_set<std::string> identifiers;
+      for (const auto& e : fasta_entry) identifiers.insert(e.identifier);
+      std::vector<FASTAFile::FASTAEntry> with_decoys;
+      with_decoys.reserve(2 * fasta_entry.size());
+      Size file_targets = 0, generated = 0;
+      for (auto& e : fasta_entry)
+      {
+        const bool decoy = StringUtils::hasPrefix(e.identifier, "DECOY");
+        const bool generate = ! decoy && ! e.sequence.empty() && identifiers.insert("DECOY_" + e.identifier).second;
+        file_targets += ! decoy;
+        with_decoys.push_back(std::move(e));
+        if (! generate) continue;
+        const auto& t = with_decoys.back();
+        FASTAFile::FASTAEntry d("DECOY_" + t.identifier, t.description, t.sequence);
+        Math::RandomShuffler shuffler(1);
+        shuffler.portable_random_shuffle(d.sequence.begin() + std::min<Size>(2, d.sequence.size()), d.sequence.end());
+        with_decoys.push_back(std::move(d));
+        generated++;
+      }
+      if (generated > 0)
+      {
+        OPENMS_LOG_INFO << "FASTA database: " << file_targets << " target and " << fasta_entry.size() - file_targets
+                        << " decoy proteins in the file, " << generated
+                        << " decoys generated (residues shuffled, the first two kept, seed 1, as DecoyDatabase -method shuffle -enzyme 'no cleavage')"
+                        << endl;
+      }
+      fasta_entry.swap(with_decoys);
     }
     // Target proteins (-target): the entries of -db with their sequence, else added with a decoy of their own (shuffled, the first two
     // residues kept, as the protein decoys of DecoyDatabase with which the native decoy margin was set)
@@ -469,18 +504,11 @@ protected:
         throw Exception::InvalidParameter(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION, "-target needs a FASTA -db (not PEFF or UniProtKB XML)");
       }
       std::unordered_map<std::string, Size> entry_of_sequence, entry_of_identifier;
-      Size db_decoys = 0;
       for (Size i = 0; i < fasta_entry.size(); i++)
       {
         const bool decoy = StringUtils::hasPrefix(fasta_entry[i].identifier, "DECOY");
-        db_decoys += decoy;
         entry_of_identifier.emplace(fasta_entry[i].identifier, i);
         if (! decoy) entry_of_sequence.emplace(fasta_entry[i].sequence, i);
-      }
-      if (db_decoys == 0)
-      {
-        throw Exception::InvalidParameter(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION,
-                                          "-target needs decoys in -db (accessions with the prefix DECOY_): they measure chance");
       }
       std::vector<FASTAFile::FASTAEntry> targets;
       FASTAFile().load(in_target, targets);
