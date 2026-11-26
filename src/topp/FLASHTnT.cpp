@@ -171,6 +171,13 @@ protected:
                        "plus 8 times its raw score. The raw annotation columns are written in the PrSM and proteoform files.",
                        false);
     setValidFormats_("in_raw", ListUtils::create<std::string>("mzML,raw,d"));
+    registerStringOption_("raw_spectra", "<choice>", "centroid",
+                          "Spectra taken from a Thermo .raw input (-in and -in_raw):\n"
+                          "- centroid: every scan with Thermo's peak picking, as ThermoRawFileParser and FileConverter convert a .raw file by default.\n"
+                          "- profile: every scan as acquired, i.e. profile where the instrument recorded profile and centroided where it centroided; "
+                          "profile spectra are deconvolved (-in) and scored (-in, -in_raw) as profile mzML spectra are.\n"
+                          "Recognised by the .raw extension; mzML and Bruker .d inputs ignore the option. The default gives the same results as before.", false);
+    setValidStrings_("raw_spectra", {"centroid", "profile"});
 
     registerOutputFile_("out_pro", "<file>", "", "Output proteoform-level tsv file containing proteoform IDs. ", true);
     setValidFormats_("out_pro", ListUtils::create<std::string>("tsv"));
@@ -310,7 +317,8 @@ protected:
 
     // reading mzMLs with m/z and rt criteria.
 
-    FLASHHelperClasses::loadExperiment(in_file, map, mzml.getOptions(), log_type_);
+    const bool thermo_profile = getStringOption_("raw_spectra") == "profile";
+    FLASHHelperClasses::loadExperiment(in_file, map, mzml.getOptions(), log_type_, thermo_profile);
 
     // A raw mzML (no spectrum with FLASHDeconv's deconvolved masses) is deconvolved here, as FLASHDeconv does before writing its
     // deconvolved mzML (FLASHDeconvSpectrumFile::toDeconvolvedMap, uncharged masses), and its MSn spectra are kept for the raw-spectrum
@@ -369,6 +377,7 @@ protected:
     tnt_param.remove("peff_max_mods");
     tnt_param.remove("peff_mod_masses");
     tnt_param.remove("in_raw");
+    tnt_param.remove("raw_spectra");
     tnt_param.removeAll("fd:");
     tnt_param.remove("out_tag");
     tnt_param.remove("out_prsm");
@@ -598,8 +607,8 @@ protected:
     }
     else if (! in_raw.empty())
     {
-      tnt.setRawSpectrumLoader([&in_raw](const std::set<int>& scans, std::map<int, MSSpectrum>& spectra) {
-        FLASHAnnotatorAlgorithm::loadSpectra(in_raw, scans, spectra);
+      tnt.setRawSpectrumLoader([&in_raw, thermo_profile](const std::set<int>& scans, std::map<int, MSSpectrum>& spectra) {
+        FLASHAnnotatorAlgorithm::loadSpectra(in_raw, scans, spectra, thermo_profile);
       });
     }
     tnt.run(map, fasta_entry, peff ? &database : nullptr);

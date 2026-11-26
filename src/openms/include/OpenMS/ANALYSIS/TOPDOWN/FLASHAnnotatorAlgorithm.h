@@ -246,9 +246,10 @@ public:
 
     Only those spectra are kept in memory. Scan numbers come from the native IDs; when they carry none, they are the spectrum
     index + 1 (the file is then read a second time, all spectra). The spectra are as in the file (profile or centroided).
+    A Thermo .raw file is read with Thermo's peak picking, or as acquired with @p thermo_profile.
     @return the number of spectra read
   */
-  static Size loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra);
+  static Size loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra, bool thermo_profile = false);
 
   /// the peak arrays of a raw spectrum, centroided with PeakPickerHiRes if it is a profile spectrum, at most the 30000 most intense peaks
   /// (FLASHDeconv's cap for centroided spectra); true if it was centroided here

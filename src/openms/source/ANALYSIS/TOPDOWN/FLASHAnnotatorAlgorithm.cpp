@@ -1821,7 +1821,8 @@ namespace
   };
 } // namespace
 
-Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra)
+Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra,
+                                          bool thermo_profile)
 {
   if (FileHandler::getTypeByFileName(mzml_file) == FileTypes::RAW)
   {
@@ -1833,7 +1834,8 @@ Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const st
     PeakFileOptions options = file_handler.getOptions();
     options.setMSLevels({2, 3, 4, 5});
     file_handler.setOptions(options);
-    file_handler.loadExperiment(mzml_file, map, {FileTypes::RAW}, ProgressLogger::NONE);
+    if (thermo_profile) { FLASHHelperClasses::loadExperiment(mzml_file, map, options, ProgressLogger::NONE, true); } // the scans as acquired
+    else { file_handler.loadExperiment(mzml_file, map, {FileTypes::RAW}, ProgressLogger::NONE); }
     NeededSpectraConsumer consumer(scans, false, spectra);
     for (auto& spec : map) consumer.consumeSpectrum(spec);
     return consumer.readCount();

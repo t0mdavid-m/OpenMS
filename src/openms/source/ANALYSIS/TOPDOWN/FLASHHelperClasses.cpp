@@ -12,6 +12,7 @@
 #include <OpenMS/CHEMISTRY/ResidueModification.h>
 #include <OpenMS/FORMAT/FileHandler.h>
 #include <OpenMS/FORMAT/MzMLFile.h>
+#include <OpenMS/FORMAT/ThermoRawFile.h>
 #include <OpenMS/IONMOBILITY/IMTypes.h>
 #include <algorithm>
 #include <cmath>
@@ -338,11 +339,55 @@ namespace OpenMS
 #endif
   } // namespace
 
-  void FLASHHelperClasses::loadExperiment(const std::string& file, PeakMap& map, const PeakFileOptions& options, ProgressLogger::LogType log)
+  void FLASHHelperClasses::loadExperiment(const std::string& file, PeakMap& map, const PeakFileOptions& options, ProgressLogger::LogType log,
+                                          bool thermo_profile)
   {
     if (FileHandler::getTypeByFileName(file) == FileTypes::RAW)
     {
 #ifdef WITH_THERMO_RAW
+      if (thermo_profile)
+      {
+        // The scans as acquired (ThermoRawFile's own default): FileHandler always applies Thermo's peak picking, so the file is read
+        // here, and the options FileHandler applies after loading a .raw file are applied in the same way.
+        ThermoRawFile raw_file;
+        raw_file.setLogType(log);
+        ThermoRawFile::Options raw_options = raw_file.getOptions();
+        raw_options.centroid = false;
+        raw_file.setOptions(raw_options);
+        raw_file.load(file, map);
+        auto& spectra = map.getSpectra();
+        auto drop = [&](auto pred) { spectra.erase(std::remove_if(spectra.begin(), spectra.end(), pred), spectra.end()); };
+        if (options.hasMSLevels()) drop([&](const MSSpectrum& s) { return ! options.containsMSLevel(s.getMSLevel()); });
+        if (options.hasRTRange())
+        {
+          const auto range = options.getRTRange();
+          drop([&](const MSSpectrum& s) { return ! range.encloses(DPosition<1>(s.getRT())); });
+        }
+        if (options.hasPrecursorMZRange())
+        {
+          const auto range = options.getPrecursorMZRange();
+          drop([&](const MSSpectrum& s) {
+            return s.getMSLevel() > 1 && ! s.getPrecursors().empty() && ! range.encloses(DPosition<1>(s.getPrecursors()[0].getMZ()));
+          });
+        }
+        if (options.hasMZRange() || options.hasIntensityRange())
+        {
+          const auto mz_range = options.getMZRange();
+          const auto intensity_range = options.getIntensityRange();
+          for (auto& s : spectra)
+          {
+            std::vector<Size> kept;
+            for (Size i = 0; i < s.size(); i++)
+            {
+              if (options.hasMZRange() && ! mz_range.encloses(DPosition<1>(s[i].getMZ()))) continue;
+              if (options.hasIntensityRange() && ! intensity_range.encloses(DPosition<1>(s[i].getIntensity()))) continue;
+              kept.push_back(i);
+            }
+            if (kept.size() != s.size()) s.select(kept);
+          }
+        }
+        return;
+      }
       FileHandler file_handler;
       file_handler.setOptions(options);
       file_handler.loadExperiment(file, map, {FileTypes::RAW}, log);

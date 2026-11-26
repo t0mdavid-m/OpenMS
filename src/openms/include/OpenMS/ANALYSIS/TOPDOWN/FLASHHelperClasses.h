@@ -726,6 +726,8 @@ namespace OpenMS
       peak picking, so its spectra are centroided as ThermoRawFileParser and FileConverter convert them by default; the MS levels and
       the retention time range of @p options are applied while reading, the m/z and intensity ranges after it. Reading a .raw file
       needs OpenMS built with WITH_THERMO_RAW and the .NET 8 runtime; otherwise it stops with a message to convert the file to mzML.
+      With @p thermo_profile the scans of a .raw file are taken as acquired instead (profile where recorded as profile, centroided
+      where the instrument centroided), with the same options applied after reading; other inputs ignore it.
 
       A .d directory or a zipped one (.d.zip; recognised by its name, see isBrukerTims) is read with OpenMS's timsTOF reader
       (BrukerTimsFile, DDA-PASEF or DIA-PASEF detected). Every spectrum is centroided over the ion mobility axis: a DDA MSn spectrum is
@@ -735,7 +737,8 @@ namespace OpenMS
       bruker_native_id), and @p options are applied after the numbering, so that the scan numbers are the same for every reading.
       Needs OpenMS built with WITH_OPENTIMS (the default); otherwise it stops with a message to convert the data to mzML.
     */
-    static void loadExperiment(const std::string& file, PeakMap& map, const PeakFileOptions& options, ProgressLogger::LogType log);
+    static void loadExperiment(const std::string& file, PeakMap& map, const PeakFileOptions& options, ProgressLogger::LogType log,
+                               bool thermo_profile = false);
 
     /// true if @p file is a Bruker timsTOF .d directory or a zipped one (.d.zip), by its name (a trailing separator allowed)
     static bool isBrukerTims(const std::string& file);
