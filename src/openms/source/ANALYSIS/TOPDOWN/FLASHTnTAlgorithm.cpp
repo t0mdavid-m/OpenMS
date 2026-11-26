@@ -480,6 +480,16 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(UniqueScore), so that a homolog of the spectrum's protein, which matches that protein's fragments, is not reported beside it. "
                      "Needs decoys in the database (DECOY prefix); without them, the candidates are chosen as without the option.");
   defaults_.setValidStrings("native", {"true", "false"});
+  defaults_.setValue("candidate_score", "separate",
+                     "The candidate score of sequence-tag and gapped-tag candidates. 'separate': each shift a tag implies is scored by the "
+                     "masses on the residue sums of the tag's own ion series (chance from the residue density of the whole protein). "
+                     "'unified': each shift is scored as the mass ladders score an anchor: the ladder positions matched by any ion type "
+                     "of the side are counted, each once, and their chance comes from the positions and the masses in reach of each other; "
+                     "the series of the tag may be any ion type of the side, which is counted in the correction for the shifts tried. "
+                     "Sliding and precursor ladders are scored the same with either value. For trials; the default gives the same results "
+                     "as before.",
+                     {"advanced"});
+  defaults_.setValidStrings("candidate_score", {"separate", "unified"});
   defaults_.setValue("native_margin_report", "false",
                      "With native: log one line per spectrum, search round and source (sequence tags, sliding ladders, precursor ladders), "
                      "starting with 'NativeMargin' and tab-separated: scan, round (first or residual), source, candidates, best target score "
@@ -703,6 +713,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   min_protein_hits_ = param_.getValue("min_protein_hits");
   protein_fdr_ = param_.getValue("protein_fdr");
   native_ = param_.getValue("native").toString() == "true";
+  unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
@@ -1887,6 +1898,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   mass_ladders.buildIndex(protein_seqs, param_.getValue("ion_type").toStringVector(), terminal_ladders_, use_precursor_ladders || native_rule, db,
                           terminal_mods, max_var_mod_count);
+  // candidate_score unified: per side, fragment mass minus residue sum of its ion types
+  std::vector<double> prefix_offsets, suffix_offsets;
+  for (const auto& [prefix, shift] : mass_ladders.getIonResidueShifts()) (prefix ? prefix_offsets : suffix_offsets).push_back(-shift);
   OPENMS_LOG_INFO << "Database indexes (wall s): protein mass sets " << t_mass_sets << ", residue sums " << t_residue_sums << ", gapped tags "
                   << t_gapped << ", mass ladders " << lap() << std::endl;
   // the precursor tolerance of the windows: the MS1 tolerance of the input, else (no MS1 spectra) the fragment tolerance
@@ -2259,7 +2273,19 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       int* const n_best = by_entry ? &n_count : nullptr;
       int* const c_best = by_entry ? &c_count : nullptr;
       double n_score, c_score;
-      if ((Size)i < seq_count)
+      if (unified_candidate_score_)
+      {
+        const bool seq = (Size)i < seq_count;
+        const double* ns = seq ? shift_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_shifts.data();
+        const double* nf = seq ? flank_values.data() + seq_candidates[i].n_first : hit_shifts[i - seq_count].n_flanks.data();
+        const Size nn = seq ? seq_candidates[i].n_count : hit_shifts[i - seq_count].n_shifts.size();
+        const double* cs = seq ? shift_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_shifts.data();
+        const double* cf = seq ? flank_values.data() + seq_candidates[i].c_first : hit_shifts[i - seq_count].c_flanks.data();
+        const Size cn = seq ? seq_candidates[i].c_count : hit_shifts[i - seq_count].c_shifts.size();
+        n_score = FLASHTaggerAlgorithm::scoreShiftsUnified(score_masses, pro_prefix[e], ns, nf, nn, protein_tol, prefix_offsets, plain_mass, n_best);
+        c_score = FLASHTaggerAlgorithm::scoreShiftsUnified(score_masses, pro_suffix[e], cs, cf, cn, protein_tol, suffix_offsets, plain_mass, c_best);
+      }
+      else if ((Size)i < seq_count)
       {
         const auto& c = seq_candidates[i];
         n_score = FLASHTaggerAlgorithm::scoreShifts(score_masses, pro_prefix[c.protein], pro_prefix_index[c.protein], shift_values.data() + c.n_first,

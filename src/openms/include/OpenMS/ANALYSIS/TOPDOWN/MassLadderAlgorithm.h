@@ -219,6 +219,12 @@ public:
                             const std::vector<const std::set<Size>*>& excluded, std::vector<std::vector<Candidate>>& candidates) const;
 
   /// the number of runs of standard residues (segments) the precursor-ladder windows lie in
+  /// per ion type of buildIndex: whether it is a prefix ion type, and the shift that makes its fragment mass a residue sum
+  const std::vector<std::pair<bool, double>>& getIonResidueShifts() const
+  {
+    return ion_residue_shifts_;
+  }
+
   Size getSegmentCount() const
   {
     return segments_.size();

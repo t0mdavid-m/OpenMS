@@ -229,6 +229,8 @@ private:
   bool native_ = false;
   /// native: log the best target and decoy candidate scores per spectrum, round and source (native_margin_report)
   bool native_margin_report_ = false;
+  /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
+  bool unified_candidate_score_ = false;
   double decoy_factor_ = 0, pro_fdr_ = 1;
   /// how many nodes (massses) will be used
   /// at most this many masses (best Qscore first) per spectrum are used: 400, lysate MS2 spectra rarely have this many masses; no cap with

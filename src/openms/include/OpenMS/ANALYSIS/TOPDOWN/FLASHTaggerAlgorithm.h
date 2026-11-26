@@ -115,6 +115,18 @@ public:
                             const double* flanks, Size count, double tol_ppm, double density_mass = 0, int* best_count = nullptr);
 
   /**
+   * @brief The score of one side as the mass ladders score an anchor (candidate_score unified): for each shift and each ion type of the
+   * side taken as the series of the tag, the ladder positions (residue sums) matched by a mass of any ion type of the side are counted,
+   * each position once, and compared with Poisson(lambda), lambda = positions in reach of the masses / their residue-sum span x the
+   * tolerance widths of the masses of the side's ion types in reach. The best -log10 P minus log10 of the shifts times the ion types.
+   * @param side_offsets per ion type of the side: fragment mass minus residue sum
+   * Other parameters as scoreShifts.
+   */
+  static double scoreShiftsUnified(const std::vector<double>& masses, const std::vector<double>& residue_sums, const double* shifts,
+                                   const double* flanks, Size count, double tol_ppm, const std::vector<double>& side_offsets,
+                                   double density_mass = 0, int* best_count = nullptr);
+
+  /**
    * @brief scoreShifts with the residue sum at or above a mass looked up in @p sum_index (indexResidueSums of @p residue_sums) instead of
    * walked to; the same result. An empty index: scoreShifts without it.
    */

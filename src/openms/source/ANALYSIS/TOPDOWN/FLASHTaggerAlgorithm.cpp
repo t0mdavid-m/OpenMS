@@ -816,6 +816,62 @@ double FLASHTaggerAlgorithm::scoreShifts(const std::vector<double>& masses, cons
   return std::max(0.0, best - std::log10((double)count));
 }
 
+double FLASHTaggerAlgorithm::scoreShiftsUnified(const std::vector<double>& masses, const std::vector<double>& residue_sums, const double* shifts,
+                                                const double* flanks, Size count, double tol_ppm, const std::vector<double>& side_offsets,
+                                                double density_mass, int* best_count)
+{
+  if (best_count != nullptr) *best_count = 0;
+  if (count == 0 || residue_sums.size() < 2 || masses.empty() || side_offsets.empty()) return 0.0;
+  const double protein_mass = residue_sums.back();
+  const double spread = density_mass > 0 ? density_mass / protein_mass : 1.0; // fixed masses do not spread the positions
+  const double max_mass = masses.back();
+  double best = 0;
+  std::vector<Size> matched;
+  for (Size j = 0; j < count; j++)
+  {
+    for (Size r = 0; r < side_offsets.size(); r++) // the ion type of the tag's series
+    {
+      // positions in reach: residue sums that a mass of the series between 0 and the largest mass can equal
+      const double shift = shifts[j];
+      const auto first = std::lower_bound(residue_sums.begin(), residue_sums.end(), shift > 0 ? shift : 0.0);
+      const auto last = std::upper_bound(first, residue_sums.end(), max_mass + shift);
+      const long positions = last - first;
+      if (positions < 1) continue;
+      const double far = *(last - 1);
+      const double span = (far - std::max(shift, 0.0)) * spread;
+      if (! (span > 0)) continue;
+      matched.clear();
+      double weight = 0;
+      for (Size t = 0; t < side_offsets.size(); t++)
+      {
+        const double type_shift = shift - (side_offsets[t] - side_offsets[r]); // a mass of type t + type_shift is a residue sum
+        for (Size k = 0; k < masses.size(); k++)
+        {
+          if (k == 0 && t != r) continue; // mass 0, the terminus, belongs to the series
+          const double target = masses[k] + type_shift;
+          const double margin = tol_ppm * 1e-6 * (std::max(masses[k], target) + flanks[j]);
+          if (target < -margin || target > far + margin) continue;
+          weight += 2.0 * margin;
+          const auto it = std::lower_bound(residue_sums.begin(), residue_sums.end(), target - margin);
+          if (it == residue_sums.end() || *it > target + margin) continue;
+          matched.push_back((Size)(it - residue_sums.begin()));
+        }
+      }
+      if (matched.empty()) continue;
+      std::sort(matched.begin(), matched.end());
+      const int k_matched = (int)(std::unique(matched.begin(), matched.end()) - matched.begin());
+      const double lambda = (double)positions / span * weight;
+      const double log_p = -std::log10(std::max(boost::math::gamma_p((double)k_matched, std::max(lambda, 1e-12)), 1e-300));
+      if (log_p > best)
+      {
+        best = log_p;
+        if (best_count != nullptr) *best_count = k_matched;
+      }
+    }
+  }
+  return std::max(0.0, best - std::log10((double)(count * side_offsets.size())));
+}
+
 namespace
 {
 // the buckets of indexResidueSums: a power of two, so that a mass times its inverse is exact and the bucket of a mass starts at or below it
