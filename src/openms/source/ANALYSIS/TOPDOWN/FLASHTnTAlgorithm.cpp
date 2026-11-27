@@ -5709,9 +5709,28 @@ namespace
   // the spectrum's pooled chance rate (Result::chance_rate, the decoy-matched share of the fragment hypotheses of all PrSMs annotated
   // on the spectrum) times the side's counted fragments (ion type and length): a side with a few fragments has few or no decoy
   // envelopes of its own, and one fragment against none would pass. @p floor_changes (per side): supported without that floor only.
+  // Per side (0: N, 1: C) of a PrSM, one more than the length of its longest terminal fragment that contains no blind mass shift (a
+  // variable or fixed modification does not count: its mass is known). Without a blind shift: the proteoform length.
+  std::array<int, 2> clearStretch(const FLASHAnnotatorAlgorithm::PrSM& prsm, const ProteinHit& hit)
+  {
+    const int length = (int)prsm.sequence.size();
+    std::array<int, 2> clear {length, length};
+    std::vector<int> variable;
+    if (hit.metaValueExists("ModificationVariable")) variable = hit.getMetaValue("ModificationVariable").toIntList();
+    for (Size m = 0; m < prsm.modifications.size(); m++)
+    {
+      if (m < variable.size() && variable[m] != 0) continue;
+      clear[0] = std::min(clear[0], prsm.modifications[m].start + 1);
+      clear[1] = std::min(clear[1], length - prsm.modifications[m].end);
+    }
+    return clear;
+  }
+
+  // @p stretch: instead of the PrSM's own clear stretch, count the fragments shorter than stretch[side] (the candidates of a group are
+  // judged on the stretch that is clear in all of them, each from its own terminus)
   std::array<bool, 2> sidesBeyondChance(const FLASHAnnotatorAlgorithm& annotator, const FLASHAnnotatorAlgorithm::Result& res,
                                         const FLASHAnnotatorAlgorithm::PrSM& prsm, const ProteinHit& hit, Size shift_count, bool clear_of_blind_shift,
-                                        std::array<bool, 2>* floor_changes = nullptr)
+                                        std::array<bool, 2>* floor_changes = nullptr, const std::array<int, 2>* stretch = nullptr)
   {
     const auto& ion_types = annotator.getIonTypes();
     std::array<bool, 2> out {false, false};
@@ -5719,16 +5738,16 @@ namespace
     if (! res.annotated || shift_count == 0) return out;
     const int length = (int)prsm.sequence.size();
     int clear_prefix = length, clear_suffix = length; // the longest prefix / suffix fragment without a blind shift, + 1
-    if (clear_of_blind_shift)
+    if (stretch != nullptr)
     {
-      std::vector<int> variable;
-      if (hit.metaValueExists("ModificationVariable")) variable = hit.getMetaValue("ModificationVariable").toIntList();
-      for (Size m = 0; m < prsm.modifications.size(); m++)
-      {
-        if (m < variable.size() && variable[m] != 0) continue; // a variable or fixed modification: its mass is known
-        clear_prefix = std::min(clear_prefix, prsm.modifications[m].start + 1);
-        clear_suffix = std::min(clear_suffix, length - prsm.modifications[m].end);
-      }
+      clear_prefix = (*stretch)[0];
+      clear_suffix = (*stretch)[1];
+    }
+    else if (clear_of_blind_shift)
+    {
+      const auto clear = clearStretch(prsm, hit);
+      clear_prefix = clear[0];
+      clear_suffix = clear[1];
     }
     double k[2] = {0, 0}, d[2] = {0, 0}; // per side: target envelopes, decoy envelopes
     for (const auto& e : res.envelopes)
@@ -6043,6 +6062,15 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
       if (members.size() < 2) continue;
       std::vector<FLASHAnnotatorAlgorithm::Candidate> candidates;
       std::vector<std::string> notes;
+      // the stretch of each side that is clear of blind shifts in all candidates with that terminus determined, as a number of residues
+      // from each candidate's own terminus; 1 or less: no fragment is counted and the side cannot separate the candidates
+      std::array<int, 2> stretch {std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
+      for (Size i : members)
+      {
+        const auto clear = clearStretch(prsms[i], hits[i]);
+        if ((int)hits[i].getMetaValue(tntKey("StartPosition")) > 0) stretch[0] = std::min(stretch[0], clear[0]);
+        if ((int)hits[i].getMetaValue(tntKey("EndPosition")) > 0) stretch[1] = std::min(stretch[1], clear[1]);
+      }
       for (Size i : members)
       {
         const auto& hit = hits[i];
@@ -6052,7 +6080,9 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
         c.raw = std::max(0.0, res.score);
         const int start = (int)hit.getMetaValue(tntKey("StartPosition")), end = (int)hit.getMetaValue(tntKey("EndPosition"));
         // termini: both determined, and on each side terminal fragments beyond chance between the terminus and the nearest blind shift
-        const auto sides = sidesBeyondChance(annotator, res, prsms[i], hit, shifts.size(), true);
+        auto sides = sidesBeyondChance(annotator, res, prsms[i], hit, shifts.size(), true, nullptr, &stretch);
+        for (int side = 0; side < 2; side++)
+          if (stretch[side] <= 1) sides[side] = true; // no common stretch: the candidates are equal on this side
         c.termini = start > 0 && end > 0 && sides[0] && sides[1];
         // precursor: the envelope of the proteoform mass in the isolation window of the raw spectrum
         const double mass = (double)hit.getMetaValue(tntKey("Mass"), -1.0);
@@ -6072,7 +6102,8 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
         notes.push_back(std::to_string(c.rank) + "\t" + std::to_string(start) + "\t" + std::to_string(end) + "\t" + StringUtils::number(mass, 2) + "\t" + mods + "\t"
                         + StringUtils::number((double)hit.getMetaValue(tntKey("ExtensionScore")), 1) + "\t" + StringUtils::number(c.raw, 3) + "\t"
                         + (mass > 0 ? std::string(c.precursor ? "pass" : "fail") + " (decoys " + std::to_string(decoy_matched) + "/" + std::to_string(decoy_tried) + ")" : std::string("no mass"))
-                        + "\t" + (c.termini ? "both" : "not both") + " (N " + (sides[0] ? "1" : "0") + ", C " + (sides[1] ? "1" : "0") + ")");
+                        + "\t" + (c.termini ? "both" : "not both") + " (N " + (stretch[0] <= 1 ? "-" : sides[0] ? "1" : "0") + ", C " + (stretch[1] <= 1 ? "-" : sides[1] ? "1" : "0")
+                        + "; common stretch " + std::to_string(std::max(0, std::min(stretch[0], 100000) - 1)) + "/" + std::to_string(std::max(0, std::min(stretch[1], 100000) - 1)) + ")");
       }
       char step = 'd';
       const Size kept = FLASHAnnotatorAlgorithm::chooseCandidate(candidates, step);
