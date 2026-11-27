@@ -230,6 +230,14 @@ public:
   /// equals the precursor mass, unmodified or with a terminal form that starts at the protein N-terminus. Its ladders are read without
   /// the modification, so positions beyond its site do not match. @p own_class: these windows are corrected for their own number, the
   /// others for theirs; otherwise all for their sum. Set before preparePrecursorWindows.
+  /// Sliding ladders (searchSlidingLadders): @p single true scores an anchor one ion series at a time (per ion type of its side, the
+  /// positions that type matches against that type's tolerance widths; the best type minus log10 of the ion types of the side) instead
+  /// of counting a position matched by any ion type of the side once. The same score with one ion type per side.
+  void setSlidingSingleSeries(bool single)
+  {
+    single_series_ = single;
+  }
+
   void setWindowDeltas(const std::vector<double>& deltas, bool own_class)
   {
     window_deltas_ = deltas;
@@ -319,6 +327,7 @@ private:
   std::vector<WindowForm> window_forms_;
   std::vector<double> window_deltas_; ///< setWindowDeltas
   bool delta_own_class_ = false;
+  bool single_series_ = false; ///< sliding ladders: one ion series at a time (setSlidingSingleSeries)
   /// precursor ladders: per protein, its segment that starts at residue 0 (-1: none, its first residue is not a standard one)
   std::vector<long> protein_start_segment_;
   /// precursor ladders: the runs of standard residues of the database

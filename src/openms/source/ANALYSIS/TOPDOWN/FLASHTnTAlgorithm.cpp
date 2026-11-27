@@ -518,6 +518,21 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "as before.",
                      {"advanced"});
   defaults_.setValidStrings("candidate_score", {"separate", "unified"});
+  defaults_.setValue("sliding_ladder_series", "any",
+                     "With native: how an anchor of a sliding ladder counts its matches. 'any' (default): a position counts once when a "
+                     "mass matches it by any ion type of its side (b and c, or y and z), against the tolerance widths of all of them. "
+                     "'single': one ion series at a time, as a sequence tag: each ion type of the side is scored by the positions it "
+                     "matches alone (at least 3) against its own tolerance widths, and the anchor scores its best ion type minus log10 of "
+                     "the ion types of the side. The same score with one ion type per side (b y). For trials.",
+                     {"advanced"});
+  defaults_.setValidStrings("sliding_ladder_series", {"any", "single"});
+  defaults_.setValue("native_ladder_rule", "true",
+                     "With native: a sliding-ladder PrSM without a proteoform mass and with an undetermined terminus (open after the "
+                     "extension, or its side's terminal fragment envelopes on the raw spectrum at chance) is kept only above twice the base "
+                     "of the decoy margin (native_margin twice + the logarithms). 'false': such PrSMs are kept at the decoy margin of every "
+                     "other candidate. For trials; needs native and decoys in the database.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_ladder_rule", {"true", "false"});
   defaults_.setValue("native_margin", native_margin_default,
                      "With native: the base of the decoy margin, i.e. how far the candidate score of a protein (-log10 of the chance "
                      "probability of its matches) must exceed that of the best decoy candidate of its source in the spectrum before log10 "
@@ -770,6 +785,8 @@ void FLASHTnTAlgorithm::updateMembers_()
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
   native_margin_ = param_.getValue("native_margin");
+  sliding_single_series_ = param_.getValue("sliding_ladder_series").toString() == "single";
+  native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
@@ -1931,6 +1948,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   const double source_margin = native_source_correction_ ? std::log10((double)native_source_count) : 0.0;
   const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1)) + source_margin;
   MassLadderAlgorithm mass_ladders;
+  mass_ladders.setSlidingSingleSeries(sliding_single_series_);
   // the sliding ladders of native mode read the runs of standard residues of the precursor ladders
   lap();
   // The ladders read the termini with the terminal forms the extension searches: the initiator Met removal (always) and the terminal
@@ -4472,6 +4490,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         if (! h.metaValueExists(mi_sliding) || ! h.metaValueExists(mi_native_margin)) continue;
         if ((double)h.getMetaValue(tntKey("Mass"), -1.0) > 0) continue;
         if ((double)h.getMetaValue(mi_native_margin) >= ladder_min) continue;
+        if (! native_ladder_rule_) continue; // the rule is off (native_ladder_rule false)
         ladder_hits.push_back(i);
       }
       std::vector<std::array<int, 2>> at_chance;

@@ -233,6 +233,10 @@ private:
   bool native_source_correction_ = true;
   /// native: the base of the decoy margin (native_margin)
   double native_margin_ = 2.5;
+  /// native: sliding ladders scored one ion series at a time (sliding_ladder_series single)
+  bool sliding_single_series_ = false;
+  /// native: the stricter margin of a sliding ladder without a mass and with an undetermined terminus (native_ladder_rule)
+  bool native_ladder_rule_ = true;
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once
