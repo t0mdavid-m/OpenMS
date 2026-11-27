@@ -638,6 +638,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   const auto aparam = FLASHAnnotatorAlgorithm().getDefaults();
   defaults_.setValue("raw:tol", aparam.getValue("tol"), aparam.getDescription("tol"));
   defaults_.setMinFloat("raw:tol", 0.0);
+  defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
+  defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
   defaults_.setValue("scoring_model", "none",
                      "Learned PrSM scoring (needs -in_raw): a model whose linear choice score picks each spectrum's PrSM among its candidates and "
                      "whose gradient-boosted trees give the chosen PrSM's confidence, which replaces its score in the FDR (the combined score is kept "
@@ -784,6 +786,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   gapped_param_ = FLASHGappedTaggerAlgorithm().getDefaults();
   annotator_param_ = FLASHAnnotatorAlgorithm().getDefaults();
   annotator_param_.setValue("tol", param_.getValue("raw:tol"));
+  annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";

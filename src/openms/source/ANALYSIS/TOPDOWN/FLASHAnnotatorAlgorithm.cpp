@@ -107,6 +107,13 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "(computed per PrSM, from its b/y fragments).");
   defaults_.setValidStrings("calibrate", {"true", "false"});
 
+  defaults_.setValue("calibration_ions", "by",
+                     "Ion types whose fragment envelopes the calibration is fitted to. "
+                     "by: the b and y fragments when b or y is among the ion types (every ion type otherwise); with c and z forms plus y, as for "
+                     "electron-based fragmentation, that is the y fragments alone, often fewer than a fit needs or matched by chance. "
+                     "all: every annotated ion type, i.e. the ion types of the spectrum's fragmentation. The pass (calibration_tol) and the "
+                     "minimum of 5 envelopes are the same; with b and y as the only ion types both choices are the same.");
+  defaults_.setValidStrings("calibration_ions", {"by", "all"});
   defaults_.setValue("calibration_tol", 20.0, "Tolerance (ppm) of the calibration pass.");
   defaults_.setMinFloat("calibration_tol", 0.0);
 
@@ -260,6 +267,7 @@ void FLASHAnnotatorAlgorithm::updateMembers_()
   tol_ = param_.getValue("tol");
   calibrate_on_ = param_.getValue("calibrate").toString() == "true";
   cal_tol_ = param_.getValue("calibration_tol");
+  calibration_all_ions_ = param_.getValue("calibration_ions").toString() == "all";
   min_peaks_ = param_.getValue("min_peaks");
   min_rel_iso_ = param_.getValue("min_rel_isotope_intensity");
   min_cos_ = param_.getValue("min_cos");
@@ -317,7 +325,7 @@ void FLASHAnnotatorAlgorithm::updateMembers_()
   ion_for_calibration_.clear();
   for (const auto& ion : ion_types_)
   {
-    ion_for_calibration_.push_back(! has_by || ion == "b" || ion == "y");
+    ion_for_calibration_.push_back(calibration_all_ions_ || ! has_by || ion == "b" || ion == "y");
   }
 
   // ion types of the same terminus whose shifts differ by a few isotope spacings (z, z+1, z+2) match the same envelope one

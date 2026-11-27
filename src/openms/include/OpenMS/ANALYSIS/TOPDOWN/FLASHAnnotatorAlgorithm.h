@@ -456,6 +456,7 @@ private:
   double tol_ = 10.0;
   double cal_tol_ = 20.0;
   bool calibrate_on_ = true;
+  bool calibration_all_ions_ = false;
   int min_peaks_ = 3;
   int min_peaks_small_ = 2;
   std::vector<double> terminal_calibration_ {0.479, 0.697};
