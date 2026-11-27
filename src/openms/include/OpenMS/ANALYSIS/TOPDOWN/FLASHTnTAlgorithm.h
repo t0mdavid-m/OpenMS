@@ -229,6 +229,8 @@ private:
   bool native_ = false;
   /// native: log the best target and decoy candidate scores per spectrum, round and source (native_margin_report)
   bool native_margin_report_ = false;
+  /// native: the decoy margin is raised by log10 of the candidate sources searched (native_source_correction)
+  bool native_source_correction_ = true;
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once

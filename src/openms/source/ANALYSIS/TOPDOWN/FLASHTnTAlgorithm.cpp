@@ -474,7 +474,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "proteins of each source (sequence tags; sliding ladders, i.e. masses read as residue sums from any start or to any end of a "
                      "protein, instead of terminal ladders; precursor ladders only with precursor_ladders true) are characterized when their candidate score "
                      "(-log10 of the chance probability of their matches) exceeds that of the best decoy candidate of the same source in the same "
-                     "spectrum by 2.5 (at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
+                     "spectrum by 2.5 + log10 of the spectra searched + log10 of the sources searched (native_source_correction; at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
                      "determined mass, one per protein (the better one); without native, each spectrum reports its best PrSM only. Gapped tags "
                      "are not used, with the raw spectra two more paths per candidate protein and extension mode are scored on them (the "
                      "next-ranked within one blind modification's penalty of the best), and at least one residual round of chimeric_rounds is searched (co-isolated "
@@ -518,6 +518,15 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "as before.",
                      {"advanced"});
   defaults_.setValidStrings("candidate_score", {"separate", "unified"});
+  defaults_.setValue("native_source_correction", "true",
+                     "With native: a protein is kept when it passes the decoy margin in any candidate source, so the margin is raised by "
+                     "log10 of the sources searched (2: sequence tags and sliding ladders; 3 with precursor_ladders true), beside log10 of "
+                     "the spectra, and a decoy-level candidate passes in about 10^-2.5 of the runs whatever the sources. The stricter margin "
+                     "of a sliding ladder with an undetermined terminus is raised by the same amount; the unique-mass test of a second PrSM "
+                     "of a spectrum (one test per PrSM) is not. 'false': the margin without the source term (2.5 + log10 of the spectra), "
+                     "as before this option. Needs native and decoys in the database.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_source_correction", {"true", "false"});
   defaults_.setValue("native_margin_report", "false",
                      "With native: log one line per spectrum, search round and source (sequence tags, sliding ladders, precursor ladders), "
                      "starting with 'NativeMargin' and tab-separated: scan, round (first or residual), source, candidates, best target score "
@@ -751,6 +760,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   tag_shift_dedup_ = param_.getValue("tag_shift_dedup").toString() == "true";
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
+  native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
   // keeps one path per mode, chosen among equal scores by the smaller modification mass without looking at the raw spectrum (a native
@@ -1895,7 +1905,6 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // The margin holds per spectrum: a run of N spectra makes N such tests, so native_margin is raised by log10 N (Bonferroni over the
   // spectra searched; one spectrum keeps 2.5). Without it, runs of hundreds to thousands of spectra (PXD047341 Lab7 ADH 6053, GroEL 1491)
   // called null-database proteins in 0.5-5% of their spectra, about N x 10^-2.5 as the per-spectrum margin predicts.
-  const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1));
   const bool native_rule = native_ && decoy_factor_ > 0;
   if (native_ && ! native_rule)
   {
@@ -1904,6 +1913,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   bool any_precursor_mass = false;
   for (const auto& dspec : dspecs) any_precursor_mass |= dspec.getPrecursorPeakGroup().getMonoMass() > 0;
   const bool use_precursor_ladders = precursor_ladders_ && ! protein_level_only_ && any_precursor_mass;
+  // A protein is kept when it passes the margin in any of its candidate sources (sequence tags, sliding ladders, precursor ladders when
+  // they are searched), so a spectrum makes one test per source: the margin is raised by log10 of the sources as well (Bonferroni over
+  // the sources; native_source_correction false leaves it out, as before).
+  const int native_source_count = 2 + (use_precursor_ladders ? 1 : 0);
+  const double source_margin = native_source_correction_ ? std::log10((double)native_source_count) : 0.0;
+  const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1)) + source_margin;
   MassLadderAlgorithm mass_ladders;
   // the sliding ladders of native mode read the runs of standard residues of the precursor ladders
   lap();
@@ -2865,7 +2880,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     if (native_rule)
     {
       OPENMS_LOG_INFO << "Native candidates (score above the best decoy of the source in the spectrum + " << StringUtils::number(run_margin, 2)
-                      << " = " << native_margin << " + log10 of " << dspecs.size() << " spectra):";
+                      << " = " << native_margin << " + log10 of " << dspecs.size() << " spectra"
+                      << (native_source_correction_ ? " + log10 of " + std::to_string(native_source_count) + " candidate sources" : std::string()) << "):";
       for (Size k = 0; k < native_sources.size(); k++)
       {
         OPENMS_LOG_INFO << (k ? ", " : " ") << native_sources[k] << " " << (Size)native_kept[k];
@@ -4344,7 +4360,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       Size target_proteins = 0;
       if (db != nullptr) { for (const auto& p : db->proteins) target_proteins += p.decoy ? 0 : 1; }
       else { for (const auto& e : fasta_entry) target_proteins += StringUtils::hasPrefix(e.identifier, "DECOY") ? 0 : 1; }
-      const double unique_min = run_margin + std::log10((double)std::max(target_proteins, (Size)1));
+      // one test per PrSM, whatever its source: without the source term of run_margin
+      const double unique_min = run_margin - source_margin + std::log10((double)std::max(target_proteins, (Size)1));
       const double isotope_spacing = Constants::ISOTOPE_MASSDIFF_55K_U;
       const UInt mi_values = MetaInfoInterface::metaRegistry().registerName("MatchedMassValues"),
                  mi_unique = MetaInfoInterface::metaRegistry().registerName("UniqueMasses"),
