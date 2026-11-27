@@ -231,6 +231,8 @@ private:
   bool native_margin_report_ = false;
   /// native: the decoy margin is raised by log10 of the candidate sources searched (native_source_correction)
   bool native_source_correction_ = true;
+  /// native: the base of the decoy margin (native_margin)
+  double native_margin_ = 2.5;
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once

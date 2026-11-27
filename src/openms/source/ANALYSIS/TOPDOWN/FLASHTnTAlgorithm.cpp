@@ -99,7 +99,7 @@ constexpr int native_path_alternatives = 2;
 constexpr int path_alternative_margin = 19;
 // native: a candidate is characterized when its score (-log10 of the chance probability of its matches) exceeds that of the best decoy
 // candidate of its source in its spectrum by this margin (see the native rule below)
-constexpr double native_margin = 2.5;
+constexpr double native_margin_default = 2.5;
 
 // the registry index of a meta value name used below, registered once: a lookup by name takes the registry's critical section (the map is
 // read-only after its construction, so threads share it without a lock)
@@ -518,6 +518,15 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "as before.",
                      {"advanced"});
   defaults_.setValidStrings("candidate_score", {"separate", "unified"});
+  defaults_.setValue("native_margin", native_margin_default,
+                     "With native: the base of the decoy margin, i.e. how far the candidate score of a protein (-log10 of the chance "
+                     "probability of its matches) must exceed that of the best decoy candidate of its source in the spectrum before log10 "
+                     "of the spectra and of the sources is added. 2.5 (default): a decoy-level candidate passes in about 10^-2.5 of the "
+                     "runs. A lower value keeps more proteins and more chance candidates (2: about 10^-2). The stricter margin of a sliding "
+                     "ladder with an undetermined terminus (this value twice + the logarithms) and the unique-mass test of a second PrSM of "
+                     "a spectrum follow it. For trials; needs native and decoys in the database.",
+                     {"advanced"});
+  defaults_.setMinFloat("native_margin", 0.0);
   defaults_.setValue("native_source_correction", "true",
                      "With native: a protein is kept when it passes the decoy margin in any candidate source, so the margin is raised by "
                      "log10 of the sources searched (2: sequence tags and sliding ladders; 3 with precursor_ladders true), beside log10 of "
@@ -760,6 +769,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   tag_shift_dedup_ = param_.getValue("tag_shift_dedup").toString() == "true";
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
+  native_margin_ = param_.getValue("native_margin");
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
@@ -1916,6 +1926,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // A protein is kept when it passes the margin in any of its candidate sources (sequence tags, sliding ladders, precursor ladders when
   // they are searched), so a spectrum makes one test per source: the margin is raised by log10 of the sources as well (Bonferroni over
   // the sources; native_source_correction false leaves it out, as before).
+  const double native_margin = native_margin_; // native_margin_default unless set by the option native_margin
   const int native_source_count = 2 + (use_precursor_ladders ? 1 : 0);
   const double source_margin = native_source_correction_ ? std::log10((double)native_source_count) : 0.0;
   const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1)) + source_margin;
