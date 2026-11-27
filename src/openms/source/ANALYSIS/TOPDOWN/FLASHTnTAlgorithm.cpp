@@ -557,7 +557,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "without a proteoform mass is reported undetermined when its side has no more fragments than chance; the stricter "
                      "margin of sliding ladders uses the same test). false: every terminal fragment of the side. true: only the fragments "
                      "between the terminus and the nearest blind mass shift, because a fragment that contains a blind shift fits whatever "
-                     "the terminus is. native_candidate_choice always uses the second form.",
+                     "the terminus is; the expected chance count of a side is then at least the spectrum's pooled chance rate times the "
+                     "side's counted fragments. native_candidate_choice always uses the second form.",
                      {"advanced"});
   defaults_.setValidStrings("native_termini_shift_rule", {"true", "false"});
   defaults_.setValue("native_candidate_choice", "false",
@@ -5704,11 +5705,17 @@ namespace
   // the fragments between the terminus and the nearest blind mass shift count (a prefix fragment that ends before the first residue of
   // the shift's range, a suffix fragment that starts after its last residue), targets and decoys alike: a fragment that contains a
   // blind shift fits whatever the terminus is, because the shift takes up the mass of missing or extra terminal residues. A terminus
-  // whose every matched fragment contains a blind shift is then not supported.
-  std::array<bool, 2> sidesBeyondChance(const FLASHAnnotatorAlgorithm::Result& res, const std::vector<std::string>& ion_types,
-                                        const FLASHAnnotatorAlgorithm::PrSM& prsm, const ProteinHit& hit, Size shift_count, bool clear_of_blind_shift)
+  // whose every matched fragment contains a blind shift is then not supported. The expected chance count of a side is then also at least
+  // the spectrum's pooled chance rate (Result::chance_rate, the decoy-matched share of the fragment hypotheses of all PrSMs annotated
+  // on the spectrum) times the side's counted fragments (ion type and length): a side with a few fragments has few or no decoy
+  // envelopes of its own, and one fragment against none would pass. @p floor_changes (per side): supported without that floor only.
+  std::array<bool, 2> sidesBeyondChance(const FLASHAnnotatorAlgorithm& annotator, const FLASHAnnotatorAlgorithm::Result& res,
+                                        const FLASHAnnotatorAlgorithm::PrSM& prsm, const ProteinHit& hit, Size shift_count, bool clear_of_blind_shift,
+                                        std::array<bool, 2>* floor_changes = nullptr)
   {
+    const auto& ion_types = annotator.getIonTypes();
     std::array<bool, 2> out {false, false};
+    if (floor_changes != nullptr) *floor_changes = {false, false};
     if (! res.annotated || shift_count == 0) return out;
     const int length = (int)prsm.sequence.size();
     int clear_prefix = length, clear_suffix = length; // the longest prefix / suffix fragment without a blind shift, + 1
@@ -5731,10 +5738,26 @@ namespace
       if (e.length >= (side == 0 ? clear_prefix : clear_suffix)) continue;
       (e.decoy_shift == 0 ? k : d)[side] += 1;
     }
+    // the fragments of each side that are counted, for the floor
+    double n[2] = {0, 0};
+    std::vector<FLASHAnnotatorAlgorithm::Fragment> fragments;
+    if (res.chance_rate > 0 && annotator.getFragments(prsm, fragments))
+    {
+      for (const auto& f : fragments)
+      {
+        if (f.ion_type < 0 || f.ion_type >= (int)ion_types.size() || ion_types[f.ion_type].empty()) continue;
+        const int side = (ion_types[f.ion_type][0] == 'a' || ion_types[f.ion_type][0] == 'b' || ion_types[f.ion_type][0] == 'c') ? 0 : 1;
+        if (f.length < (side == 0 ? clear_prefix : clear_suffix)) n[side] += 1;
+      }
+    }
     for (int side = 0; side < 2; side++)
     {
-      const double lambda = std::max(d[side] / (double)shift_count, 1e-12);
-      out[side] = k[side] > 0 && boost::math::gamma_p(k[side], lambda) <= 0.01;
+      const double own = std::max(d[side] / (double)shift_count, 1e-12);
+      const double floored = std::max(own, std::max(0.0, res.chance_rate) * n[side]);
+      const bool without = k[side] > 0 && boost::math::gamma_p(k[side], own) <= 0.01;
+      const bool with = k[side] > 0 && boost::math::gamma_p(k[side], floored) <= 0.01;
+      out[side] = clear_of_blind_shift ? with : without;
+      if (floor_changes != nullptr) (*floor_changes)[side] = without && ! with;
     }
     return out;
   }
@@ -5779,18 +5802,25 @@ std::vector<std::array<int, 2>> FLASHTnTAlgorithm::nativeSidesAtChance_(const st
   }
   std::vector<FLASHAnnotatorAlgorithm::Result> results;
   annotator.annotate(raw_peaks_, prsms, results);
-  const auto& ion_types = annotator.getIonTypes();
+  Size sides_tested = 0, sides_supported = 0, sides_floor = 0;
   for (Size j = 0; j < prsms.size(); j++)
   {
     if (! results[j].annotated) continue;
     const auto& hit = proteoform_hits_[hits[slot_of[j]]];
-    const auto beyond = sidesBeyondChance(results[j], ion_types, prsms[j], hit, shifts.size(), native_termini_shift_rule_);
+    std::array<bool, 2> floor_changes {false, false};
+    const auto beyond = sidesBeyondChance(annotator, results[j], prsms[j], hit, shifts.size(), native_termini_shift_rule_, &floor_changes);
     for (int side = 0; side < 2; side++)
     {
       if ((int)hit.getMetaValue(tntKey(side == 0 ? "StartPosition" : "EndPosition")) <= 0) continue;
       out[slot_of[j]][side] = beyond[side] ? 0 : 1;
+      sides_tested++;
+      sides_supported += beyond[side] ? 1 : 0;
+      sides_floor += floor_changes[side] ? 1 : 0;
     }
   }
+  OPENMS_LOG_INFO << "Native termini test: " << sides_tested << " sides tested, " << sides_supported << " with fragments beyond chance"
+                  << (native_termini_shift_rule_ ? " (fragments clear of a blind shift, chance floor)" : "") << "; supported only without the chance floor: "
+                  << sides_floor << std::endl;
   return out;
 }
 
@@ -6001,7 +6031,6 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
   {
     // one proteoform per candidate group (the candidates of a protein in a spectrum), by FLASHAnnotatorAlgorithm::chooseCandidate
     const std::vector<double> shifts = aparam.getValue("decoy_shifts").toDoubleVector();
-    const auto& ion_types = annotator.getIonTypes();
     std::map<std::pair<int, int>, std::vector<Size>> group_members;
     for (Size i = 0; i < hits.size(); i++)
       if (hits[i].metaValueExists("CandidateGroup"))
@@ -6023,7 +6052,7 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
         c.raw = std::max(0.0, res.score);
         const int start = (int)hit.getMetaValue(tntKey("StartPosition")), end = (int)hit.getMetaValue(tntKey("EndPosition"));
         // termini: both determined, and on each side terminal fragments beyond chance between the terminus and the nearest blind shift
-        const auto sides = sidesBeyondChance(res, ion_types, prsms[i], hit, shifts.size(), true);
+        const auto sides = sidesBeyondChance(annotator, res, prsms[i], hit, shifts.size(), true);
         c.termini = start > 0 && end > 0 && sides[0] && sides[1];
         // precursor: the envelope of the proteoform mass in the isolation window of the raw spectrum
         const double mass = (double)hit.getMetaValue(tntKey("Mass"), -1.0);
