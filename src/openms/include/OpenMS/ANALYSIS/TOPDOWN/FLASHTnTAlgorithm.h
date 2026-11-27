@@ -182,7 +182,7 @@ private:
   bool toRawPrSM_(const ProteinHit& hit, FLASHAnnotatorAlgorithm::PrSM& prsm, double& precursor_mass) const;
   /// the raw-evidence score of a hit for the path alternatives of the extension (8 x raw score, as annotateOnRawSpectra_ adds it); the
   /// raw spectra must stay loaded while it is used
-  std::function<double(const ProteinHit&)> alternativeRawScorer_() const;
+  std::function<double(const ProteinHit&)> alternativeRawScorer_(bool shift_corrected = true) const;
   /// path alternatives per candidate protein and extension mode (native: 2, else 0)
   int path_alternatives_ = 0;
   /// one PrSM per spectrum: the one with the lowest q-value among the PrSMs of its own FDR class (@p choice_qvalues, per PrSM of @p hits;
@@ -237,6 +237,11 @@ private:
   bool sliding_single_series_ = false;
   /// native: the stricter margin of a sliding ladder without a mass and with an undetermined terminus (native_ladder_rule)
   bool native_ladder_rule_ = true;
+  /// native: the decoys of the sliding-ladder source (native_ladder_decoys): 0 the database's, 1 reversed targets, 2 shifted masses
+  int native_ladder_decoys_ = 0;
+  /// native_ladder_decoys shift: the number of decoy shifts used (0: all)
+  std::vector<double> native_ladder_decoy_shifts_;
+  bool native_raw_decision_ = false;
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once

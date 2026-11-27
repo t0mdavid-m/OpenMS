@@ -1255,6 +1255,42 @@ namespace OpenMS
     // with path alternatives, also the paths within the margin of the best score (setPathAlternatives)
     const int margin = max_path_alternatives_ > 0 ? path_alternative_margin_ : 0;
 
+    if (alternative_raw_only_)
+    {
+      // no margin: per number of blind shifts, the sinks in the order of their score, one score at a time, until the paths hold more
+      // distinct proteoforms (protein length, modification mass within 0.05 Da) than alternatives are asked for
+      std::vector<std::vector<Size>> mod_sinks(max_blind_mod_cntr_ + 1);
+      for (Size sink : sinks)
+      {
+        if (sink == src) continue;
+        if (hi.calculated_precursor_mass_ > 0 && getNodeIndex_(sink, pro_masses.size()) < (int)node_spec.size() - 1) continue;
+        mod_sinks[getBlindModNumber_(sink)].push_back(sink);
+      }
+      for (int num_mod = 0; num_mod <= max_blind_mod_cntr_; num_mod++)
+      {
+        auto& ms = mod_sinks[num_mod];
+        std::stable_sort(ms.begin(), ms.end(), [this](Size a, Size b) { return getScore_(a) > getScore_(b); });
+        std::vector<std::pair<int, double>> distinct; // (length, modification mass)
+        Size counted = 0;
+        for (Size k = 0; k < ms.size();)
+        {
+          if (! paths[num_mod].empty() && getScore_(ms[k]) <= 0) break;
+          Size e = k;
+          while (e < ms.size() && getScore_(ms[e]) == getScore_(ms[k])) e++;
+          for (; k < e; k++) hi.dag_.findAllPaths(ms[k], src, paths[num_mod], 0);
+          for (; counted < paths[num_mod].size(); counted++)
+          {
+            const auto& path = paths[num_mod][counted];
+            const double mod_mass = num_mod == 0 ? 0 : std::abs(getSpecMassSpan_(path, node_spec, pro_masses.size()) - getProteinMassSpan_(path, pro_masses));
+            const int length = getProteinLength_(path, pro_masses);
+            if (std::none_of(distinct.begin(), distinct.end(), [&](const std::pair<int, double>& d) { return d.first == length && std::abs(d.second - mod_mass) < 0.05; }))
+              distinct.emplace_back(length, mod_mass);
+          }
+          if ((int)distinct.size() > max_path_alternatives_) break;
+        }
+      }
+    }
+    else
     for (Size sink : sinks)
     {
       int num_mod = getBlindModNumber_(sink);
@@ -2245,7 +2281,21 @@ namespace OpenMS
       }
       if (variant_hits.empty()) continue;
       Size best = 0;
-      if (variant_hits.size() > 1)
+      if (variant_hits.size() > 1 && alternative_raw_only_)
+      {
+        // the extension's path (variant 0) stays unless an alternative has a raw score higher by at least alternative_raw_margin_ (a factor
+        // of ten in chance at 1): among such alternatives, the one of the highest raw score
+        const double usual = alternative_scorer_(variant_hits[0]);
+        double best_score = usual;
+        for (Size k = 1; k < variant_hits.size(); k++)
+        {
+          const double score = alternative_scorer_(variant_hits[k]);
+          if (score < usual + alternative_raw_margin_ || score <= best_score) continue;
+          best = k;
+          best_score = score;
+        }
+      }
+      else if (variant_hits.size() > 1)
       {
         double best_score = 0;
         for (Size k = 0; k < variant_hits.size(); k++)

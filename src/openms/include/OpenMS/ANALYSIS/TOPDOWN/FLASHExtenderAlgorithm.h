@@ -151,11 +151,15 @@ public:
   /// proteoforms (protein length, modification mass) among the paths of a mode within @p margin of that mode's best score is also extended
   /// with each of the next @p max_alternatives of them in that mode (the best one in the other modes), and the hit with the best extension
   /// score + scorer is kept (the usual one among equal ones). Targets and decoys alike. Without (the default): one path, as before.
-  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin)
+  /// With @p raw_only, the paths of a mode are taken in the order of their score without a margin (as far down as needed for the next
+  /// @p max_alternatives distinct proteoforms); the first-ranked hit is kept unless another one has a scorer value higher by at least 1
+  /// (then the one of the highest scorer value).
+  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin, bool raw_only = false)
   {
     alternative_scorer_ = std::move(scorer);
     max_path_alternatives_ = alternative_scorer_ ? std::max(0, max_alternatives) : 0;
     path_alternative_margin_ = std::max(0, margin);
+    alternative_raw_only_ = raw_only && max_path_alternatives_ > 0;
   }
 
 protected:
@@ -571,6 +575,8 @@ private:
   std::function<double(const ProteinHit&)> alternative_scorer_;
   int max_path_alternatives_ = 0;
   int path_alternative_margin_ = 0;
+  bool alternative_raw_only_ = false;
+  double alternative_raw_margin_ = 1.0;
   /// per database entry, its fixed modifications (position, mass) and their kinds (setFixedModifications); nullptr: none
   const std::vector<std::vector<std::pair<int, double>>>* fixed_masses_ = nullptr;
   const std::vector<std::vector<std::pair<int, std::uint8_t>>>* occupancy_ = nullptr;

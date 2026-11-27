@@ -97,6 +97,8 @@ constexpr double raw_score_weight = 8.0;
 // path score, the penalty of one blind modification
 constexpr int native_path_alternatives = 2;
 constexpr int path_alternative_margin = 19;
+// native_raw_decision: raw scores closer than this are equal (a factor of ten in chance)
+constexpr double native_raw_tie = 1.0;
 // native: a candidate is characterized when its score (-log10 of the chance probability of its matches) exceeds that of the best decoy
 // candidate of its source in its spectrum by this margin (see the native rule below)
 constexpr double native_margin_default = 2.5;
@@ -526,6 +528,35 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "the ion types of the side. The same score with one ion type per side (b y). For trials.",
                      {"advanced"});
   defaults_.setValidStrings("sliding_ladder_series", {"any", "single"});
+  defaults_.setValue("native_ladder_decoys", "shuffle",
+                     "With native: the decoys of the sliding-ladder source. 'shuffle' (default): the decoys of the database, as for every "
+                     "source. 'reverse': each target sequence with its first two residues kept and the rest reversed, made by the tool "
+                     "and searched for the sliding ladders only; the best of them in a spectrum is the decoy score a sliding ladder must "
+                     "exceed by the margin. They are no candidates and are not reported; the sequence tags, the extension and the FDR keep "
+                     "the decoys of the database. A reversed sequence keeps the local structure of real sequences, which a shuffled one "
+                     "loses. 'shift': no decoy sequences for this source; the decoy score is the best sliding ladder of a target sequence "
+                     "on the spectrum's masses moved by each of FLASHAnnotator's decoy shifts (+-9.004455 to +-53.026235 Da, 12 shifts), "
+                     "minus log10 of the shifts. For trials; needs native and decoys in the database. 'reverse' searches the sliding "
+                     "ladders twice, 'shift' once more for every shift.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_ladder_decoys", {"shuffle", "reverse", "shift"});
+  defaults_.setValue("native_raw_decision", "false",
+                     "Trial, with -native: how the raw score (the chance of the matched isotope envelopes in the raw spectrum) decides the "
+                     "proteoform of a candidate protein and the order of the PrSMs of a spectrum. "
+                     "false: by the extension score plus 8 times the raw score; path alternatives are the next 2 distinct paths of an "
+                     "extension mode within 19 points of the best one. "
+                     "true: the extension's best path is kept unless one of the next 2 distinct paths of a mode (of any extension score) has a "
+                     "raw score higher by at least 1, a factor of ten in chance; then the one of the highest raw score. The PrSMs of one protein "
+                     "from different candidate sources and the PrSMs of a spectrum are ordered by the raw score, less log10 of the candidates "
+                     "a blind mass shift opens; raw scores closer than 1 are equal and leave the order of the extension score. "
+                     "Needs the raw spectra (-raw_spectra); without -native the option does nothing.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_raw_decision", {"true", "false"});
+  defaults_.setValue("native_ladder_decoy_shifts", std::vector<double>(),
+                     "With native_ladder_decoys shift: the mass shifts (Da) by which the masses of a spectrum are moved for the decoy score "
+                     "of the sliding ladders, e.g. 9.004455 -9.004455 21.010395. The decoy score is the best sliding ladder over the moved "
+                     "copies minus log10 of their number. Empty: all decoy shifts of FLASHAnnotator (decoy_shifts, 12 values).",
+                     {"advanced"});
   defaults_.setValue("native_ladder_rule", "true",
                      "With native: a sliding-ladder PrSM without a proteoform mass and with an undetermined terminus (open after the "
                      "extension, or its side's terminal fragment envelopes on the raw spectrum at chance) is kept only above twice the base "
@@ -786,6 +817,12 @@ void FLASHTnTAlgorithm::updateMembers_()
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
   native_margin_ = param_.getValue("native_margin");
   sliding_single_series_ = param_.getValue("sliding_ladder_series").toString() == "single";
+  {
+    const std::string kind = param_.getValue("native_ladder_decoys").toString();
+    native_ladder_decoys_ = kind == "reverse" ? 1 : kind == "shift" ? 2 : 0;
+  }
+  native_ladder_decoy_shifts_ = param_.getValue("native_ladder_decoy_shifts").toDoubleVector();
+  native_raw_decision_ = native_ && param_.getValue("native_raw_decision").toString() == "true";
   native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
@@ -2014,6 +2051,38 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   mass_ladders.buildIndex(protein_seqs, param_.getValue("ion_type").toStringVector(), terminal_ladders_, use_precursor_ladders || native_rule, db,
                           terminal_mods, max_var_mod_count);
+  // native_ladder_decoys reverse: the decoys of the sliding-ladder source are the target sequences with their first two residues kept
+  // and the rest reversed (local sequence structure kept, which shuffling removes), in an index of their own: they are searched for the
+  // decoy score of the source only and are no candidates. The sequence tags, the extension and the FDR keep the decoys of the database.
+  // native_ladder_decoys shift: no decoy sequences for the sliding-ladder source; its decoy score in a spectrum is the best sliding
+  // ladder of a target sequence on the spectrum's masses moved by each of FLASHAnnotator's decoy shifts (whole multiples of the
+  // 1.000495 Da mass spacing, so the moved masses stay in the peptide mass bands; below the mass of Gly, so that no other anchor takes
+  // them up), minus log10 of the shifts. native_ladder_decoy_shifts: these shifts instead.
+  std::vector<double> ladder_decoy_shifts;
+  if (native_rule && native_ladder_decoys_ == 2)
+  {
+    ladder_decoy_shifts = FLASHAnnotatorAlgorithm().getDefaults().getValue("decoy_shifts").toDoubleVector();
+    if (! native_ladder_decoy_shifts_.empty()) ladder_decoy_shifts = native_ladder_decoy_shifts_;
+    std::string listed;
+    for (double v : ladder_decoy_shifts) listed += " " + StringUtils::number(v, 6);
+    OPENMS_LOG_INFO << "Native: sliding-ladder decoys are the spectrum's masses moved by " << ladder_decoy_shifts.size() << " shifts (Da):" << listed << std::endl;
+  }
+  std::unique_ptr<MassLadderAlgorithm> reverse_ladders;
+  if (native_rule && native_ladder_decoys_ == 1)
+  {
+    std::vector<std::string> reversed_seqs;
+    for (Size k = 0; k < fasta_entry.size(); k++)
+    {
+      if (StringUtils::hasPrefix(fasta_entry[k].identifier, "DECOY")) continue;
+      std::string r = protein_seqs[k];
+      if (r.size() > 3) std::reverse(r.begin() + 2, r.end());
+      reversed_seqs.push_back(std::move(r));
+    }
+    reverse_ladders = std::make_unique<MassLadderAlgorithm>();
+    reverse_ladders->setSlidingSingleSeries(sliding_single_series_);
+    reverse_ladders->buildIndex(reversed_seqs, param_.getValue("ion_type").toStringVector(), false, true, nullptr, terminal_mods, max_var_mod_count);
+    OPENMS_LOG_INFO << "Native: sliding-ladder decoys are " << reversed_seqs.size() << " reversed target sequences (first two residues kept)" << std::endl;
+  }
   // candidate_score unified: per side, fragment mass minus residue sum of its ion types
   std::vector<double> prefix_offsets, suffix_offsets;
   for (const auto& [prefix, shift] : mass_ladders.getIonResidueShifts()) (prefix ? prefix_offsets : suffix_offsets).push_back(-shift);
@@ -2086,7 +2155,10 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     margin_rows.clear();
   };
   // @p truncated: the ranking stopped at native_ladder_top, so a decoy missing from it scored at most the last candidate's score
-  auto nativeCut = [&](auto& cands, auto score_of, auto protein_of, bool truncated, int source, std::string& note, std::vector<double>& margins) {
+  // @p decoy_score >= 0: the best decoy score of the source from another decoy set (native_ladder_decoys reverse), instead of the
+  // best decoy among @p cands
+  auto nativeCut = [&](auto& cands, auto score_of, auto protein_of, bool truncated, int source, std::string& note, std::vector<double>& margins,
+                       double decoy_score = -1.0) {
     auto is_decoy = [&](const auto& c) { return StringUtils::hasPrefix(fasta_entry[protein_of(c)].identifier, "DECOY"); };
     std::stable_sort(cands.begin(), cands.end(), [&](const auto& a, const auto& b) { return score_of(a) > score_of(b); });
     double best_decoy = -1, best_target = -1;
@@ -2095,6 +2167,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       if (is_decoy(c)) { best_decoy = std::max(best_decoy, (double)score_of(c)); }
       else { best_target = std::max(best_target, (double)score_of(c)); }
     }
+    if (decoy_score >= 0) best_decoy = decoy_score;
     const bool decoy_found = best_decoy >= 0;
     if (best_decoy < 0) best_decoy = truncated && ! cands.empty() ? (double)score_of(cands.back()) : 0.0;
     const Size n = cands.size();
@@ -2725,8 +2798,42 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       {
         if (sliding != nullptr) found = *sliding; // searched for all spectra at once (searchSlidingSpectra)
         else mass_ladders.searchSlidingLadders(masses, protein_tol, native_ladder_top, excluded, found);
+        // native_ladder_decoys reverse: the best sliding ladder of the reversed target sequences is the decoy score of this source
+        double reversed_best = -1.0;
+        if (reverse_ladders != nullptr)
+        {
+          static const std::set<Size> none;
+          std::vector<MassLadderAlgorithm::Candidate> reversed;
+          reverse_ladders->searchSlidingLadders(masses, protein_tol, 1, none, reversed);
+          reversed_best = reversed.empty() ? 0.0 : reversed[0].score;
+        }
+        // native_ladder_decoys shift: the best sliding ladder of a target sequence on the spectrum's masses moved by each decoy shift
+        // (one batched pass over the database for all shifts), minus log10 of the shifts
+        if (! ladder_decoy_shifts.empty())
+        {
+          static const std::set<Size> none;
+          std::vector<std::vector<double>> moved(ladder_decoy_shifts.size(), masses);
+          std::vector<const std::vector<double>*> moved_of;
+          std::vector<const std::set<Size>*> none_of(moved.size(), &none);
+          for (Size k = 0; k < moved.size(); k++)
+          {
+            for (double& m : moved[k]) m += ladder_decoy_shifts[k];
+            moved_of.push_back(&moved[k]);
+          }
+          std::vector<std::vector<MassLadderAlgorithm::Candidate>> shifted;
+          mass_ladders.searchSlidingLadders(moved_of, protein_tol, 20, none_of, shifted);
+          double best = 0;
+          for (const auto& list : shifted)
+          {
+            for (const auto& c : list)
+            {
+              if (! StringUtils::hasPrefix(fasta_entry[c.protein].identifier, "DECOY")) best = std::max(best, c.score);
+            }
+          }
+          reversed_best = std::max(0.0, best - std::log10((double)ladder_decoy_shifts.size()));
+        }
         nativeCut(found, [](const MassLadderAlgorithm::Candidate& c) { return c.score; }, [](const MassLadderAlgorithm::Candidate& c) { return c.protein; },
-                  found.size() >= native_ladder_top, 1, note, margins);
+                  found.size() >= native_ladder_top, 1, note, margins, reversed_best);
       }
       else { mass_ladders.searchTerminalLadders(masses, protein_tol, (Size)min_protein_hits_, excluded, found); }
       for (Size ci = 0; ci < found.size(); ci++)
@@ -3565,7 +3672,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     // pl_candidates_now[pl_range]. With keep_all, every candidate's PrSM is kept (multiple_hits_per_spec_, raw-spectrum scoring, the
     // residual rounds of the chimeric search); otherwise the extension keeps one.
     // the raw-evidence score of path alternatives (path_alternatives; set below, with the raw spectra loaded)
-    std::function<double(const ProteinHit&)> alternative_scorer;
+    std::function<double(const ProteinHit&)> alternative_scorer, merge_scorer; // merge_scorer: native_raw_decision, with the blind-shift correction
     auto extendCandidatesInto = [&](const Param& eparam, const DeconvolvedSpectrum& dspec, const std::vector<ProteinHit>& tag_candidates,
                                     std::pair<Size, Size> tag_range, const std::vector<ProteinHit>& ladder_candidates_now, std::pair<Size, Size> ladder_range,
                                     const std::vector<ProteinHit>& pl_candidates_now, std::pair<Size, Size> pl_range, std::vector<ProteinHit>& out,
@@ -3641,7 +3748,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         extender.setFixedModifications(db);
         // the chimeric search removes the masses of a spectrum's best PrSM before the next round
         extender.setReportMatchedMasses(chimeric_rounds_ > 0);
-        extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin);
+        extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin, native_raw_decision_);
         // with raw-spectrum scoring, every candidate's PrSM is kept here and the best one per spectrum is chosen by the combined score in
         // annotateOnRawSpectra_: the extension score alone (deconvolved masses) picked another protein in 1 of 15 spectra of Eclip_1480
         // where TopPIC's protein had the better raw evidence (offline: 5252 -> 5451 PrSMs, 1435 -> 1500 proteoforms at 1%)
@@ -3694,11 +3801,19 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       };
       extend(hits, out);
       // native: every candidate's PrSM is reported, one per protein (the better one)
-      auto mergeNative = [&out](std::vector<ProteinHit>& from) {
+      // native_raw_decision: the one of the higher raw score (merge_scorer) when they differ by at least native_raw_tie; otherwise, as
+      // without the option, the higher extension score
+      const bool raw_merge = native_raw_decision_ && (bool)merge_scorer;
+      auto mergeNative = [&out, raw_merge, &merge_scorer](std::vector<ProteinHit>& from) {
         for (auto& h : from)
         {
           auto it = std::find_if(out.begin(), out.end(), [&h](const ProteinHit& o) { return o.getAccession() == h.getAccession(); });
           if (it == out.end()) { out.push_back(std::move(h)); }
+          else if (raw_merge)
+          {
+            const double rh = merge_scorer(h), ro = merge_scorer(*it);
+            if (rh >= ro + native_raw_tie || (rh > ro - native_raw_tie && h.getScore() > it->getScore())) *it = std::move(h);
+          }
           else if (h.getScore() > it->getScore()) { *it = std::move(h); }
         }
       };
@@ -3810,7 +3925,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       std::set<int> scans;
       for (const auto& dspec : dspecs) scans.insert(dspec.getScanNumber());
       loadRawSpectra_(scans);
-      alternative_scorer = alternativeRawScorer_();
+      alternative_scorer = alternativeRawScorer_(false);
+      if (native_raw_decision_) merge_scorer = alternativeRawScorer_(true);
     }
 
     // Undetermined PrSMs (no mass) with an open terminus and a blind shift stay among the PrSMs of their spectrum. They were removed
@@ -5631,14 +5747,14 @@ bool FLASHTnTAlgorithm::toRawPrSM_(const ProteinHit& hit, FLASHAnnotatorAlgorith
   return true;
 }
 
-std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer_() const
+std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer_(bool shift_corrected) const
 {
   // as annotateOnRawSpectra_, one PrSM at a time; serial, as the scores of FLASHAnnotatorAlgorithm::annotate are (std::lgamma)
   auto annotator = std::make_shared<FLASHAnnotatorAlgorithm>();
   Param aparam = annotator_param_;
   aparam.setValue("internal_ions", "false");
   annotator->setParameters(aparam);
-  return [this, annotator](const ProteinHit& hit) {
+  return [this, annotator, shift_corrected](const ProteinHit& hit) {
     FLASHAnnotatorAlgorithm::PrSM prsm;
     double precursor_mass = -1.0;
     if (! toRawPrSM_(hit, prsm, precursor_mass)) return 0.0;
@@ -5652,6 +5768,17 @@ std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer
       prsm.precursor_charge = annotator->precursorChargeCap(raw_spectra_[prsm.spectrum_index], precursor_mass, reason,
                                                               FLASHAnnotatorAlgorithm::getProteoformMass(prsm.sequence, prsm.modifications));
       annotator->annotate(raw_peaks_, {prsm}, results);
+    }
+    if (native_raw_decision_)
+    {
+      // the raw score alone; shift_corrected: with the correction of annotateOnRawSpectra_ for a blind shift
+      double raw = std::max(0.0, results[0].score);
+      if (shift_corrected && blindModCount_(hit) > 0)
+      {
+        const double mass = (double)hit.getMetaValue(tntKey("Mass"), -1.0);
+        raw = std::max(0.0, raw - std::log10(shiftedCandidateCount(hit.getSequence(), mass, max_total_mod_mass_)));
+      }
+      return raw;
     }
     return raw_score_weight * std::max(0.0, results[0].score);
   };
@@ -5713,7 +5840,40 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
       const double mass = (double)hit.getMetaValue(tntKey("Mass"), -1.0);
       raw = std::max(0.0, raw - std::log10(shiftedCandidateCount(hit.getSequence(), mass, max_total_mod_mass_)));
     }
-    hit.setScore(hit.getScore() + raw_score_weight * raw);
+    // native_raw_decision: the PrSMs are ordered by the raw score (below)
+    if (native_raw_decision_) hit.setScore(raw);
+    else
+      hit.setScore(hit.getScore() + raw_score_weight * raw);
+  }
+  if (native_raw_decision_)
+  {
+    // The PrSMs of a spectrum: in the order of their extension score, and a PrSM moves before the one ahead of it only with a raw score
+    // higher by at least native_raw_tie. The scores of the spectrum's PrSMs (their raw scores, in descending order) are dealt out in that
+    // order, so the score orders them as the rule does.
+    std::map<int, std::vector<Size>> of_scan;
+    for (Size i = 0; i < hits.size(); i++) of_scan[(int)hits[i].getMetaValue("Scan")].push_back(i);
+    for (auto& [scan, idx] : of_scan)
+    {
+      if (idx.size() < 2) continue;
+      std::stable_sort(idx.begin(), idx.end(), [&](Size a, Size b) {
+        return (double)hits[a].getMetaValue(tntKey("ExtensionScore")) > (double)hits[b].getMetaValue(tntKey("ExtensionScore"));
+      });
+      for (bool moved = true; moved;)
+      {
+        moved = false;
+        for (Size k = 0; k + 1 < idx.size(); k++)
+        {
+          if (hits[idx[k + 1]].getScore() < hits[idx[k]].getScore() + native_raw_tie) continue;
+          std::swap(idx[k], idx[k + 1]);
+          moved = true;
+        }
+      }
+      std::vector<double> scores;
+      for (Size i : idx) scores.push_back(hits[i].getScore());
+      std::sort(scores.begin(), scores.end(), std::greater<double>());
+      // equal dealt scores would fall back to the coverage: keep the order by a step below any real difference
+      for (Size k = 0; k < idx.size(); k++) hits[idx[k]].setScore(scores[k] - 1e-9 * (double)k);
+    }
   }
   OPENMS_LOG_INFO << "Raw spectra: " << raw_peaks_.size() << " loaded (" << raw_profile_count_ << " centroided); PrSMs annotated: " << annotated
                   << " of " << hits.size() << " (" << without_spectrum << " without their scan in the raw file)" << std::endl;
