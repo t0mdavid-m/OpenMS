@@ -243,6 +243,7 @@ private:
   std::vector<double> native_ladder_decoy_shifts_;
   bool native_raw_decision_ = false;
   bool native_candidate_choice_ = false;
+  bool native_termini_shift_rule_ = false;
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once
