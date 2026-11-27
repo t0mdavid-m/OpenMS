@@ -154,12 +154,16 @@ public:
   /// With @p raw_only, the paths of a mode are taken in the order of their score without a margin (as far down as needed for the next
   /// @p max_alternatives distinct proteoforms); the first-ranked hit is kept unless another one has a scorer value higher by at least 1
   /// (then the one of the highest scorer value).
-  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin, bool raw_only = false)
+  /// With @p groups, the choice is left to the caller: the hit that would be kept without it (the best extension score + scorer among
+  /// the paths within @p margin) is returned with the meta value CandidateRank 0, and the hits of the other distinct paths (the next
+  /// @p max_alternatives of a mode, of any score) with CandidateRank 1, 2, ...; all carry CandidateOf, the index of their candidate.
+  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin, bool raw_only = false, bool groups = false)
   {
     alternative_scorer_ = std::move(scorer);
     max_path_alternatives_ = alternative_scorer_ ? std::max(0, max_alternatives) : 0;
     path_alternative_margin_ = std::max(0, margin);
-    alternative_raw_only_ = raw_only && max_path_alternatives_ > 0;
+    alternative_raw_only_ = raw_only && ! groups && max_path_alternatives_ > 0;
+    alternative_groups_ = groups && max_path_alternatives_ > 0;
   }
 
 protected:
@@ -467,7 +471,8 @@ private:
    */
   void run_(const ProteinHit& hit, HitInformation& hi,
             const std::vector<FLASHHelperClasses::Tag>& matched_tags, std::vector<std::pair<bool, std::vector<int>>>& tag_positions,
-            std::map<int, std::vector<Size>>& all_paths_per_mode, int max_mod_cntr_for_last_mode, int alternative, int& alternatives); // per hit
+            std::map<int, std::vector<Size>>& all_paths_per_mode, int max_mod_cntr_for_last_mode, int alternative, int& alternatives,
+            int* alternatives_in_margin = nullptr, bool within_margin_only = false); // per hit
 
   /**
    * get the vertex number from the values describing the position on the multidimensional graph for extension algorithm
@@ -576,6 +581,7 @@ private:
   int max_path_alternatives_ = 0;
   int path_alternative_margin_ = 0;
   bool alternative_raw_only_ = false;
+  bool alternative_groups_ = false;
   double alternative_raw_margin_ = 1.0;
   /// per database entry, its fixed modifications (position, mass) and their kinds (setFixedModifications); nullptr: none
   const std::vector<std::vector<std::pair<int, double>>>* fixed_masses_ = nullptr;

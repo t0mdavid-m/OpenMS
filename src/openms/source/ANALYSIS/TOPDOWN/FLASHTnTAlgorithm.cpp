@@ -552,6 +552,18 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "Needs the raw spectra (-raw_spectra); without -native the option does nothing.",
                      {"advanced"});
   defaults_.setValidStrings("native_raw_decision", {"true", "false"});
+  defaults_.setValue("native_candidate_choice", "false",
+                     "Trial, with -native: where the proteoform of a candidate protein in a spectrum is chosen. "
+                     "false: in the extension, by the extension score plus 8 times the raw score among the path alternatives. "
+                     "true: the extension keeps that proteoform (rank 0) and the proteoforms of the next 2 distinct paths of each extension "
+                     "mode, of any score, as the candidates of the protein in the spectrum; FLASHAnnotator's rule then keeps one of them: "
+                     "(a) those whose proteoform mass has its isotope envelope in the isolation window of the raw spectrum, if any; "
+                     "(b) of these, those with both termini determined and terminal fragments beyond chance on both sides, if any; "
+                     "(c) of these, the lowest rank, unless another one has a raw score higher by at least 1 (then the highest raw score). "
+                     "The candidates and the step that decided are logged (NativeChoice, NativeCandidate rows). Needs the raw spectra; "
+                     "overrides native_raw_decision; without -native the option does nothing.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_candidate_choice", {"true", "false"});
   defaults_.setValue("native_ladder_decoy_shifts", std::vector<double>(),
                      "With native_ladder_decoys shift: the mass shifts (Da) by which the masses of a spectrum are moved for the decoy score "
                      "of the sliding ladders, e.g. 9.004455 -9.004455 21.010395. The decoy score is the best sliding ladder over the moved "
@@ -822,7 +834,8 @@ void FLASHTnTAlgorithm::updateMembers_()
     native_ladder_decoys_ = kind == "reverse" ? 1 : kind == "shift" ? 2 : 0;
   }
   native_ladder_decoy_shifts_ = param_.getValue("native_ladder_decoy_shifts").toDoubleVector();
-  native_raw_decision_ = native_ && param_.getValue("native_raw_decision").toString() == "true";
+  native_candidate_choice_ = native_ && param_.getValue("native_candidate_choice").toString() == "true";
+  native_raw_decision_ = native_ && ! native_candidate_choice_ && param_.getValue("native_raw_decision").toString() == "true";
   native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
   // Path alternatives (native only): per candidate protein and extension mode, the next-ranked paths within path_alternative_margin of the
@@ -3748,7 +3761,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         extender.setFixedModifications(db);
         // the chimeric search removes the masses of a spectrum's best PrSM before the next round
         extender.setReportMatchedMasses(chimeric_rounds_ > 0);
-        extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin, native_raw_decision_);
+        extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin, native_raw_decision_, native_candidate_choice_);
         // with raw-spectrum scoring, every candidate's PrSM is kept here and the best one per spectrum is chosen by the combined score in
         // annotateOnRawSpectra_: the extension score alone (deconvolved masses) picked another protein in 1 of 15 spectra of Eclip_1480
         // where TopPIC's protein had the better raw evidence (offline: 5252 -> 5451 PrSMs, 1435 -> 1500 proteoforms at 1%)
@@ -3800,6 +3813,66 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         onePerProtein(proteoforms);
       };
       extend(hits, out);
+      // native_candidate_choice: the hits of a candidate (its proteoform, CandidateRank 0, and the alternatives) form a group
+      // (CandidateGroup), and the groups of one protein from different sources are joined: the rank 0 of the joined group is the one
+      // kept without the option (the higher extension score, the earlier one among equal ones), the other group's ranks follow.
+      const bool groups = native_candidate_choice_ && (bool)alternative_scorer;
+      int next_group = 0;
+      auto rankOf = [](const ProteinHit& h) { return h.metaValueExists("CandidateRank") ? (int)h.getMetaValue("CandidateRank") : 0; };
+      if (groups)
+      {
+        std::map<int, int> group_of;
+        for (auto& h : out)
+        {
+          const int of = h.metaValueExists("CandidateOf") ? (int)h.getMetaValue("CandidateOf") : -1 - next_group;
+          auto [it, fresh] = group_of.try_emplace(of, next_group);
+          if (fresh) next_group++;
+          h.setMetaValue("CandidateGroup", it->second);
+        }
+      }
+      auto mergeGroups = [&](std::vector<ProteinHit>& from, const std::function<bool(const ProteinHit&)>& first_class) {
+        std::vector<int> ofs;
+        std::map<int, std::vector<Size>> members;
+        for (Size k = 0; k < from.size(); k++)
+        {
+          const int of = from[k].metaValueExists("CandidateOf") ? (int)from[k].getMetaValue("CandidateOf") : -1 - (int)k;
+          if (members.count(of) == 0) ofs.push_back(of);
+          members[of].push_back(k);
+        }
+        auto head = [&](int of) {
+          Size r0 = members[of][0];
+          for (Size k : members[of])
+            if (rankOf(from[k]) < rankOf(from[r0])) r0 = k;
+          return r0;
+        };
+        std::stable_sort(ofs.begin(), ofs.end(), [&](int a, int b) { return first_class(from[head(a)]) && ! first_class(from[head(b)]); });
+        for (int of : ofs)
+        {
+          const ProteinHit& r0 = from[head(of)];
+          auto it = std::find_if(out.begin(), out.end(), [&](const ProteinHit& o) { return o.getAccession() == r0.getAccession() && rankOf(o) == 0; });
+          int group = next_group;
+          int add = 0;
+          if (it == out.end()) { next_group++; }
+          else
+          {
+            group = (int)it->getMetaValue("CandidateGroup");
+            int size = 0;
+            for (const auto& o : out) size += (int)o.getMetaValue("CandidateGroup") == group ? 1 : 0;
+            if (r0.getScore() > it->getScore())
+            {
+              for (auto& o : out)
+                if ((int)o.getMetaValue("CandidateGroup") == group) o.setMetaValue("CandidateRank", rankOf(o) + (int)members[of].size());
+            }
+            else { add = size; }
+          }
+          for (Size k : members[of])
+          {
+            from[k].setMetaValue("CandidateGroup", group);
+            from[k].setMetaValue("CandidateRank", rankOf(from[k]) + add);
+            out.push_back(std::move(from[k]));
+          }
+        }
+      };
       // native: every candidate's PrSM is reported, one per protein (the better one)
       // native_raw_decision: the one of the higher raw score (merge_scorer) when they differ by at least native_raw_tie; otherwise, as
       // without the option, the higher extension score
@@ -3828,10 +3901,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         for (auto& h : ladder_out)
         {
           h.setMetaValue(native_rule ? mi_sliding : mi_terminal, 1);
-          (is_determined(h) ? determined : undetermined).push_back(h);
+          if (! (native_rule && groups)) (is_determined(h) ? determined : undetermined).push_back(h);
         }
         const bool fill = out.empty();
-        if (native_rule)
+        if (native_rule && groups) { mergeGroups(ladder_out, is_determined); }
+        else if (native_rule)
         {
           mergeNative(determined);
           mergeNative(undetermined);
@@ -3867,6 +3941,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         Size undetermined = 0, duplicates = 0, at_both_ends = 0, at_start = 0, at_end = 0;
         for (auto& h : pl_out)
         {
+          if (groups && rankOf(h) > 0) continue; // candidate groups: the precursor-ladder source gives its proteoform only
           h.setMetaValue(mi_precursor_ladder, 1);
           if (! is_determined(h))
           {
@@ -3894,7 +3969,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         pl_at_end += at_end;
         pl_duplicates += duplicates;
         pl_undetermined += undetermined;
-        if (native_rule) { mergeNative(pl_kept); }
+        if (native_rule && groups) { mergeGroups(pl_kept, [](const ProteinHit&) { return true; }); }
+        else if (native_rule) { mergeNative(pl_kept); }
         else if (keep_all) { out.insert(out.end(), pl_kept.begin(), pl_kept.end()); }
         else if (! pl_kept.empty() && (out.empty() || pl_kept[0].getScore() > out[0].getScore())) { out.swap(pl_kept); }
       }
@@ -4438,6 +4514,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           for (Size i = 0; i < prsms.size(); i++)
           {
             if (! StringUtils::hasPrefix(prsms[i].getAccession(), "DECOY")) continue;
+            if (prsms[i].metaValueExists("CandidateRank") && (int)prsms[i].getMetaValue("CandidateRank") > 0) continue; // not reported without the choice
             const double score = prsms[i].getScore();
             if (score > best_decoy)
             {
@@ -5795,6 +5872,7 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
   // only the terminal results are used below (RawScore, its fragment counts, RawCoverage): internal fragments are not annotated
   Param aparam = annotator_param_;
   aparam.setValue("internal_ions", "false");
+  if (native_candidate_choice_) aparam.setValue("report_decoy_envelopes", "true"); // the termini test of the choice counts them
   annotator.setParameters(aparam);
   std::vector<FLASHAnnotatorAlgorithm::PrSM> prsms(hits.size());
   std::vector<double> precursor_masses(hits.size(), -1.0);
@@ -5874,6 +5952,97 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
       // equal dealt scores would fall back to the coverage: keep the order by a step below any real difference
       for (Size k = 0; k < idx.size(); k++) hits[idx[k]].setScore(scores[k] - 1e-9 * (double)k);
     }
+  }
+  if (native_candidate_choice_)
+  {
+    // one proteoform per candidate group (the candidates of a protein in a spectrum), by FLASHAnnotatorAlgorithm::chooseCandidate
+    const std::vector<double> shifts = aparam.getValue("decoy_shifts").toDoubleVector();
+    const auto& ion_types = annotator.getIonTypes();
+    std::map<std::pair<int, int>, std::vector<Size>> group_members;
+    for (Size i = 0; i < hits.size(); i++)
+      if (hits[i].metaValueExists("CandidateGroup"))
+        group_members[{(int)hits[i].getMetaValue("Scan"), (int)hits[i].getMetaValue("CandidateGroup")}].push_back(i);
+    std::vector<char> drop(hits.size(), 0);
+    Size chosen_groups = 0, by_step[4] = {0, 0, 0, 0}, precursor_tested = 0, precursor_passed = 0, decoy_tried_all = 0, decoy_matched_all = 0;
+    std::ostringstream rows;
+    for (const auto& [key, members] : group_members)
+    {
+      if (members.size() < 2) continue;
+      std::vector<FLASHAnnotatorAlgorithm::Candidate> candidates;
+      std::vector<std::string> notes;
+      for (Size i : members)
+      {
+        const auto& hit = hits[i];
+        const auto& res = results[i];
+        FLASHAnnotatorAlgorithm::Candidate c;
+        c.rank = (int)hit.getMetaValue("CandidateRank");
+        c.raw = std::max(0.0, res.score);
+        const int start = (int)hit.getMetaValue(tntKey("StartPosition")), end = (int)hit.getMetaValue(tntKey("EndPosition"));
+        // termini: both determined, and on each side more terminal fragment envelopes than the decoy shifts give (P <= 0.01)
+        bool sides[2] = {false, false};
+        if (res.annotated && ! shifts.empty())
+        {
+          double k[2] = {0, 0}, d[2] = {0, 0};
+          for (const auto& e : res.envelopes)
+          {
+            if (e.first >= 0 || e.ion_type < 0 || e.ion_type >= (int)ion_types.size() || ion_types[e.ion_type].empty()) continue;
+            const int side = (ion_types[e.ion_type][0] == 'a' || ion_types[e.ion_type][0] == 'b' || ion_types[e.ion_type][0] == 'c') ? 0 : 1;
+            (e.decoy_shift == 0 ? k : d)[side] += 1;
+          }
+          for (int side = 0; side < 2; side++)
+          {
+            const double lambda = std::max(d[side] / (double)shifts.size(), 1e-12);
+            sides[side] = k[side] > 0 && boost::math::gamma_p(k[side], lambda) <= 0.01;
+          }
+        }
+        c.termini = start > 0 && end > 0 && sides[0] && sides[1];
+        // precursor: the envelope of the proteoform mass in the isolation window of the raw spectrum
+        const double mass = (double)hit.getMetaValue(tntKey("Mass"), -1.0);
+        int decoy_matched = 0, decoy_tried = 0;
+        if (mass > 0 && prsms[i].spectrum_index >= 0 && ! raw_spectra_[prsms[i].spectrum_index].getPrecursors().empty())
+        {
+          const auto& precursor = raw_spectra_[prsms[i].spectrum_index].getPrecursors()[0];
+          const double low = precursor.getMZ() - precursor.getIsolationWindowLowerOffset(), high = precursor.getMZ() + precursor.getIsolationWindowUpperOffset();
+          c.precursor = annotator.precursorEnvelope(raw_peaks_[prsms[i].spectrum_index], mass, low, high, decoy_matched, decoy_tried);
+          precursor_tested++;
+          precursor_passed += c.precursor ? 1 : 0;
+          decoy_tried_all += decoy_tried;
+          decoy_matched_all += decoy_matched;
+        }
+        candidates.push_back(c);
+        std::string mods = hit.metaValueExists("Modifications") ? std::string(hit.getMetaValue("Modifications").toString()) : std::string("");
+        notes.push_back(std::to_string(c.rank) + "\t" + std::to_string(start) + "\t" + std::to_string(end) + "\t" + StringUtils::number(mass, 2) + "\t" + mods + "\t"
+                        + StringUtils::number((double)hit.getMetaValue(tntKey("ExtensionScore")), 1) + "\t" + StringUtils::number(c.raw, 3) + "\t"
+                        + (mass > 0 ? std::string(c.precursor ? "pass" : "fail") + " (decoys " + std::to_string(decoy_matched) + "/" + std::to_string(decoy_tried) + ")" : std::string("no mass"))
+                        + "\t" + (c.termini ? "both" : "not both") + " (N " + (sides[0] ? "1" : "0") + ", C " + (sides[1] ? "1" : "0") + ")");
+      }
+      char step = 'd';
+      const Size kept = FLASHAnnotatorAlgorithm::chooseCandidate(candidates, step);
+      chosen_groups++;
+      by_step[step == 'a' ? 0 : step == 'b' ? 1 : step == 'c' ? 2 : 3]++;
+      const auto& kh = hits[members[kept]];
+      rows << "NativeChoice\t" << key.first << "\t" << kh.getAccession() << "\t" << members.size() << "\t" << candidates[kept].rank << "\t"
+           << (step == 'd' ? std::string("default") : std::string(1, step)) << "\n";
+      for (Size m = 0; m < members.size(); m++)
+      {
+        rows << "NativeCandidate\t" << key.first << "\t" << kh.getAccession() << "\t" << notes[m] << "\t" << (m == kept ? "kept" : "") << "\n";
+        if (m != kept) drop[members[m]] = 1;
+      }
+    }
+    Size w = 0;
+    for (Size i = 0; i < hits.size(); i++)
+    {
+      if (drop[i]) continue;
+      if (w != i) hits[w] = std::move(hits[i]);
+      w++;
+    }
+    hits.resize(w);
+    OPENMS_LOG_INFO << "# NativeChoice columns: scan, protein, candidates, kept rank, step that left rank 0 (default: rank 0 kept)\n"
+                    << "# NativeCandidate columns: scan, protein, rank, start, end, mass, shifts, extension score, raw score, precursor check, termini, kept\n"
+                    << rows.str() << "Native candidate choice: " << chosen_groups << " groups with several candidates; rank 0 kept in " << by_step[3]
+                    << ", left at the precursor check in " << by_step[0] << ", at the termini in " << by_step[1] << ", by the raw score in " << by_step[2]
+                    << "; precursor check: " << precursor_passed << " of " << precursor_tested << " candidates with a mass pass, decoy masses "
+                    << decoy_matched_all << " of " << decoy_tried_all << std::endl;
   }
   OPENMS_LOG_INFO << "Raw spectra: " << raw_peaks_.size() << " loaded (" << raw_profile_count_ << " centroided); PrSMs annotated: " << annotated
                   << " of " << hits.size() << " (" << without_spectrum << " without their scan in the raw file)" << std::endl;

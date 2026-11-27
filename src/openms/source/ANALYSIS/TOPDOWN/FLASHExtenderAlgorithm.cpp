@@ -1010,7 +1010,8 @@ namespace OpenMS
                                     const std::vector<FLASHHelperClasses::Tag>& matched_tags,
                                     std::vector<std::pair<bool, std::vector<int>>>& tag_positions,
                                     std::map<int, std::vector<Size>>& all_paths_per_mode,
-                                    int max_mod_cntr_for_last_mode, int alternative, int& alternatives) // per hit
+                                    int max_mod_cntr_for_last_mode, int alternative, int& alternatives,
+                                    int* alternatives_in_margin, bool within_margin_only) // per hit
   {
     alternatives = 0;
     std::vector<std::vector<int>> tag_edges(4); // pro start end indices and node start end indices
@@ -1255,7 +1256,7 @@ namespace OpenMS
     // with path alternatives, also the paths within the margin of the best score (setPathAlternatives)
     const int margin = max_path_alternatives_ > 0 ? path_alternative_margin_ : 0;
 
-    if (alternative_raw_only_)
+    if (alternative_raw_only_ || alternative_groups_)
     {
       // no margin: per number of blind shifts, the sinks in the order of their score, one score at a time, until the paths hold more
       // distinct proteoforms (protein length, modification mass within 0.05 Da) than alternatives are asked for
@@ -1274,7 +1275,6 @@ namespace OpenMS
         Size counted = 0;
         for (Size k = 0; k < ms.size();)
         {
-          if (! paths[num_mod].empty() && getScore_(ms[k]) <= 0) break;
           Size e = k;
           while (e < ms.size() && getScore_(ms[e]) == getScore_(ms[k])) e++;
           for (; k < e; k++) hi.dag_.findAllPaths(ms[k], src, paths[num_mod], 0);
@@ -1339,7 +1339,12 @@ namespace OpenMS
         if (max_path_alternatives_ == 0) break;
       }
       alternatives = std::max(alternatives, (int)distinct.size());
-      all_paths_per_mode[num_mod] = mod_paths[ranked[distinct[std::min((Size)std::max(0, alternative), distinct.size() - 1)]].index];
+      // the distinct paths within the margin of the best one (the first ones: the paths are in the order of their score)
+      Size within = 0;
+      for (Size d : distinct) within += ranked[d].score >= ranked[distinct[0]].score - path_alternative_margin_ ? 1 : 0;
+      if (alternatives_in_margin != nullptr) *alternatives_in_margin = std::max(*alternatives_in_margin, (int)within);
+      const Size choices = within_margin_only ? std::max(within, (Size)1) : distinct.size();
+      all_paths_per_mode[num_mod] = mod_paths[ranked[distinct[std::min((Size)std::max(0, alternative), choices - 1)]].index];
     }
   }
 
@@ -1416,15 +1421,27 @@ namespace OpenMS
       nextProgress();
       // the candidate's hit (variant 0: the first-ranked path in every mode) and, with path alternatives, its hits with the next-ranked
       // distinct proteoforms of one mode (setPathAlternatives): the one of the best extension score + alternative_scorer_ is kept
-      std::vector<std::pair<int, int>> variants {{-1, 0}}; // (mode, rank)
-      int mode_alternatives[3] = {0, 0, 0};
+      struct Variant
+      {
+        int first;   // mode
+        int second;  // rank
+        bool within; // the rank counts the paths within the margin only (the variants extended without candidate groups)
+      };
+      std::vector<Variant> variants {{-1, 0, true}};
+      int mode_alternatives[3] = {0, 0, 0}, mode_in_margin[3] = {0, 0, 0};
       std::vector<ProteinHit> variant_hits;
+      std::vector<char> variant_within;
       for (Size v = 0;; v++)
       {
         if (v == 1)
         {
-          for (int m = 0; m <= 2; m++)
-            for (int r = 1; r < mode_alternatives[m] && r <= max_path_alternatives_; r++) variants.emplace_back(m, r);
+          for (int m = 0; m <= 2 && ! alternative_groups_; m++)
+            for (int r = 1; r < mode_alternatives[m] && r <= max_path_alternatives_; r++) variants.push_back({m, r, false});
+          // candidate groups: first the variants within the margin (extended without the groups too), then the others
+          for (int m = 0; m <= 2 && alternative_groups_; m++)
+            for (int r = 1; r < mode_in_margin[m] && r <= max_path_alternatives_; r++) variants.push_back({m, r, true});
+          for (int m = 0; m <= 2 && alternative_groups_; m++)
+            for (int r = std::max(1, mode_in_margin[m]); r < mode_alternatives[m] && r <= max_path_alternatives_; r++) variants.push_back({m, r, false});
         }
         if (v >= variants.size()) break;
         const auto variant = variants[v];
@@ -1579,9 +1596,11 @@ namespace OpenMS
           hi.visited_.clear(); // dag_ is rebuilt per mode
 
           int alternatives = 0;
+          int in_margin = 0;
           run_(hit, hi, matched_tags, tag_positions, all_path_map[hi.mode_], max_mod_cntr_for_last_mode, variant.first == hi.mode_ ? variant.second : 0,
-               alternatives);
+               alternatives, &in_margin, alternative_groups_ && variant.within);
           if (v == 0) mode_alternatives[hi.mode_] = std::max(mode_alternatives[hi.mode_], alternatives);
+          if (v == 0) mode_in_margin[hi.mode_] = std::max(mode_in_margin[hi.mode_], in_margin);
 
           if (hi.mode_ < 2)
           {
@@ -2278,6 +2297,7 @@ namespace OpenMS
         }
         // hit.setMetaValue("Proforma", string)
         variant_hits.push_back(std::move(hit));
+        variant_within.push_back(variant.within ? 1 : 0);
       }
       if (variant_hits.empty()) continue;
       Size best = 0;
@@ -2300,11 +2320,36 @@ namespace OpenMS
         double best_score = 0;
         for (Size k = 0; k < variant_hits.size(); k++)
         {
+          if (alternative_groups_ && ! variant_within[k]) continue; // not a variant of the choice without groups
           const double score = variant_hits[k].getScore() + alternative_scorer_(variant_hits[k]);
           if (k > 0 && score <= best_score) continue;
           best = k;
           best_score = score;
         }
+      }
+      if (alternative_groups_)
+      {
+        // the hit kept without groups first (CandidateRank 0), then the hits of the other variants that are other proteoforms
+        auto form = [&](const ProteinHit& h) {
+          std::string f = h.getSequence();
+          f += "|" + std::string(h.getMetaValue(mi_start_position).toString()) + "|" + std::string(h.getMetaValue(mi_end_position).toString());
+          f += "|" + std::to_string(std::lround((double)h.getMetaValue(mi_mass) * 100.0));
+          if (h.metaValueExists(mi_modifications)) f += "|" + std::string(h.getMetaValue(mi_modifications).toString());
+          if (h.metaValueExists(mi_modification_starts)) f += "|" + std::string(h.getMetaValue(mi_modification_starts).toString());
+          return f;
+        };
+        std::vector<Size> order {best};
+        std::set<std::string> forms {form(variant_hits[best])};
+        for (Size k = 0; k < variant_hits.size(); k++)
+          if (k != best && forms.insert(form(variant_hits[k])).second) order.push_back(k);
+  #pragma omp critical
+        for (Size r = 0; r < order.size(); r++)
+        {
+          variant_hits[order[r]].setMetaValue("CandidateRank", (int)r);
+          variant_hits[order[r]].setMetaValue("CandidateOf", i);
+          found.emplace_back(i, std::move(variant_hits[order[r]]));
+        }
+        continue;
       }
   #pragma omp critical
       found.emplace_back(i, std::move(variant_hits[best]));
@@ -2313,7 +2358,7 @@ namespace OpenMS
 
     // Hits finish in thread order; order them by their candidate rank so that the result (and, with a single hit per spectrum, the
     // choice among equal scores) does not depend on the schedule.
-    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
     for (auto& [index, hit] : found)
     {
       if (! multiple_hits_per_spec && ! proteoform_hits_.empty()) // the best score, the earliest candidate among equal ones

@@ -1981,4 +1981,67 @@ int FLASHAnnotatorAlgorithm::precursorChargeCap(const MSSpectrum& raw, double pr
   reason = 4;
   return 0;
 }
+
+bool FLASHAnnotatorAlgorithm::precursorEnvelope(const PeakArrays& spec, double mass, double low, double high, int& decoy_matched, int& decoy_tried)
+{
+  decoy_matched = 0;
+  decoy_tried = 0;
+  if (mass <= 0 || high <= low || low <= Constants::PROTON_MASS_U || spec.mzs.empty()) return false;
+  double top = mass;
+  for (double shift : decoy_shifts_) top = std::max(top, mass + shift);
+  if (top + 200.0 > max_mass_) return false;
+  ensureIsotopeTable_(top + 200.0);
+  PeakOccupancy occupancy;
+  occupancy.build(spec);
+  auto accepted = [&](double m) {
+    if (m <= 0) return false;
+    const int bin = massToBin_(m);
+    // the charges at which the envelope can reach into the window; the most abundant peak has to lie in it
+    const int z_low = std::max(1, (int)std::floor(m / (high - Constants::PROTON_MASS_U)) - 1);
+    const int z_high = (int)std::ceil((m + 200.0) / (low - Constants::PROTON_MASS_U)) + 1;
+    for (int z = z_low; z <= z_high; z++)
+    {
+      EnvelopeMatch match;
+      if (! matchEnvelope_(spec, occupancy, m, bin, z, 1.0, match) || match.apex_peak < 0) continue;
+      const double mz = spec.mzs[match.apex_peak];
+      if (mz >= low && mz <= high) return true;
+    }
+    return false;
+  };
+  for (double shift : decoy_shifts_)
+  {
+    decoy_tried++;
+    decoy_matched += accepted(mass + shift) ? 1 : 0;
+  }
+  return accepted(mass);
+}
+
+Size FLASHAnnotatorAlgorithm::chooseCandidate(const std::vector<Candidate>& candidates, char& step, double raw_margin)
+{
+  step = 'd';
+  if (candidates.empty()) return 0;
+  std::vector<Size> left(candidates.size());
+  std::iota(left.begin(), left.end(), (Size)0);
+  Size first = 0; // the candidate reported without the choice
+  for (Size i = 1; i < candidates.size(); i++)
+    if (candidates[i].rank < candidates[first].rank) first = i;
+  auto narrow = [&](bool Candidate::*passes, char name) {
+    std::vector<Size> kept;
+    for (Size i : left)
+      if (candidates[i].*passes) kept.push_back(i);
+    if (kept.empty() || kept.size() == left.size()) return;
+    if (step == 'd' && std::find(kept.begin(), kept.end(), first) == kept.end()) step = name;
+    left.swap(kept);
+  };
+  narrow(&Candidate::precursor, 'a');
+  narrow(&Candidate::termini, 'b');
+  Size usual = left[0];
+  for (Size i : left)
+    if (candidates[i].rank < candidates[usual].rank) usual = i;
+  Size best = usual;
+  for (Size i : left)
+    if (candidates[i].raw >= candidates[usual].raw + raw_margin && candidates[i].raw > candidates[best].raw) best = i;
+  if (step == 'd' && best != first) step = 'c';
+  return best;
+}
 } // namespace OpenMS
