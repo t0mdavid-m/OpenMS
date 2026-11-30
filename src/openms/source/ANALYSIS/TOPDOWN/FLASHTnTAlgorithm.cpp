@@ -565,7 +565,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "windows. Every mass of the spectrum is divided by 1 + offset x 10^-6 before any candidate is extended; no "
                      "penalty, no blind shift. No side passing or no candidate: no correction. The offset is logged per spectrum "
                      "(MassOffset lines). The candidate scores are not changed; the raw spectra are not changed either, and the "
-                     "raw-spectrum annotation reads their offset itself (calibration_estimate best). Needs native and decoys in the database.",
+                     "raw-spectrum annotation has to read their offset itself: give raw:calibration_estimate densest (or best) with it, "
+                     "the median does not find an offset near the tolerance. Needs native and decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_mass_offset", {"true", "false"});
   defaults_.setValue("native_termini_shift_rule", "false",
@@ -657,6 +658,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setMinFloat("raw:tol", 0.0);
   defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
+  defaults_.setValue("raw:calibration_estimate", aparam.getValue("calibration_estimate"), aparam.getDescription("calibration_estimate"), {"advanced"});
+  defaults_.setValidStrings("raw:calibration_estimate", {"median", "densest", "best"});
   defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
   defaults_.setValidStrings("raw:calibrate", {"true", "false"});
   defaults_.setValue("scoring_model", "none",
@@ -807,12 +810,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_.setValue("tol", param_.getValue("raw:tol"));
   annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
   annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
-  // native_mass_offset: the deconvolved masses are corrected, the raw spectra are not; the annotation finds a spectrum's offset by itself
-  // with the better of the median and the densest-window calibration (the median of all matches does not find an offset near the tolerance)
-  if (param_.getValue("native").toString() == "true" && param_.getValue("native_mass_offset").toString() == "true")
-  {
-    annotator_param_.setValue("calibration_estimate", "best");
-  }
+  annotator_param_.setValue("calibration_estimate", param_.getValue("raw:calibration_estimate"));
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";
@@ -6175,6 +6173,14 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
     hit.setMetaValue(tntKey("RawMatchedFragments"), res.matched_fragments);
     hit.setMetaValue(tntKey("RawFragmentHypotheses"), res.fragment_hypotheses);
     hit.setMetaValue(tntKey("RawCoverage"), res.coverage);
+    if (native_margin_report_)
+    {
+#pragma omp critical(native_margin_rows)
+      OPENMS_LOG_INFO << "RawCalibration\t" << (int)hit.getMetaValue("Scan") << '\t' << hit.getAccession() << '\t' << (int)hit.getMetaValue(tntKey("StartPosition"), -1)
+                      << '\t' << (int)hit.getMetaValue(tntKey("EndPosition"), -1) << '\t' << StringUtils::number(res.calibration_ppm, 2) << '\t'
+                      << res.calibration_envelopes << '\t' << res.matched_fragments << '\t' << res.fragment_hypotheses << '\t'
+                      << res.decoy_matched_fragments << '\t' << StringUtils::number(res.score, 2) << std::endl;
+    }
     // with a blind shift, the raw score's chance probability is multiplied by the candidates the shift opens (shiftedCandidateCount): a
     // shift fits the precursor mass for any window within max_total_mod_mass_ of it, and absorbed the sequence differences of a similar
     // protein. Before, a fixed extension penalty stood for it: on the B. theta entrapment the determined proteoforms with one shift held
