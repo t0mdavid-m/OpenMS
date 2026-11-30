@@ -244,6 +244,7 @@ private:
   bool native_raw_decision_ = false;
   bool native_candidate_choice_ = false;
   bool native_termini_shift_rule_ = false;
+  double raw_score_weight_ = 8.0; ///< raw:score_weight
   bool native_mass_offset_ = false; ///< native_mass_offset: the spectrum's mass offset is removed before the extension
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;

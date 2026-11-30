@@ -658,6 +658,12 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setMinFloat("raw:tol", 0.0);
   defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
+  defaults_.setValue("raw:score_weight", raw_score_weight,
+                     "Trial: the weight of the raw score in a PrSM's score (extension score + weight x raw score), which ranks the PrSMs "
+                     "and, with native, chooses among the path alternatives of a candidate. Default: the maximal score of a matched mass "
+                     "(8): one unit of the raw score counts as one matched mass of the highest quality. 1: the plain sum.",
+                     {"advanced"});
+  defaults_.setMinFloat("raw:score_weight", 0.0);
   defaults_.setValue("raw:calibration_estimate", aparam.getValue("calibration_estimate"), aparam.getDescription("calibration_estimate"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_estimate", {"median", "densest", "best", "window"});
   defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
@@ -811,6 +817,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
   annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
   annotator_param_.setValue("calibration_estimate", param_.getValue("raw:calibration_estimate"));
+  raw_score_weight_ = param_.getValue("raw:score_weight");
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";
@@ -6122,7 +6129,7 @@ std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer
       }
       return raw;
     }
-    return raw_score_weight * std::max(0.0, results[0].score);
+    return raw_score_weight_ * std::max(0.0, results[0].score);
   };
 }
 
@@ -6194,7 +6201,7 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
     // native_raw_decision: the PrSMs are ordered by the raw score (below)
     if (native_raw_decision_) hit.setScore(raw);
     else
-      hit.setScore(hit.getScore() + raw_score_weight * raw);
+      hit.setScore(hit.getScore() + raw_score_weight_ * raw);
   }
   if (native_raw_decision_)
   {
