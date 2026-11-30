@@ -596,10 +596,10 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "that offset in ppm, the precursor error in ppm with run_mass_offset both) and one row per mass of an offset (M: scan, "
                      "fragment mass, error in ppm, intensity, charge, side 0 N / 1 C). Empty (default): no file. The results are not changed.",
                      {"advanced"});
-  defaults_.setValue("native_mass_offset", "false",
-                     "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
+  defaults_.setValue("native_mass_offset", "true",
+                     "With -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
-                     "terminus, which uses the blind shifts allowed. true: per spectrum, the highest-scoring target candidate that passed "
+                     "terminus, which uses the blind shifts allowed. true (default): per spectrum, the highest-scoring target candidate that passed "
                      "the decoy margin gives the offset: for each side of the protein, the start (or end) from which the most deconvolved "
                      "masses lie on the unshifted residue sums of the ion types within 30 ppm is searched, by the densest 10 ppm of their "
                      "errors: a side counts when that window holds at least 8 masses and more than a flat spread of the side's errors "
@@ -607,8 +607,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "windows. Every mass of the spectrum is divided by 1 + offset x 10^-6 before any candidate is extended; no "
                      "penalty, no blind shift. No side passing or no candidate: no correction. The offset is logged per spectrum "
                      "(MassOffset lines). The candidate scores are not changed; the raw spectra are not changed either, and the "
-                     "raw-spectrum annotation reads their offset itself (raw:calibration_estimate, window with native). Needs native and "
-                     "decoys in the database.",
+                     "raw-spectrum annotation estimates their offset itself (raw:calibration_estimate). Without native the option has no "
+                     "effect (see run_mass_offset). Needs decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_mass_offset", {"true", "false"});
   defaults_.setValue("native_termini_shift_rule", "false",
