@@ -101,7 +101,7 @@ constexpr int path_alternative_margin = 19;
 constexpr double native_raw_tie = 1.0;
 // native: a candidate is characterized when its score (-log10 of the chance probability of its matches) exceeds that of the best decoy
 // candidate of its source in its spectrum by this margin (see the native rule below)
-constexpr double native_margin_default = 2.5;
+constexpr double native_margin_default = 2.3;
 
 // the registry index of a meta value name used below, registered once: a lookup by name takes the registry's critical section (the map is
 // read-only after its construction, so threads share it without a lock)
@@ -476,12 +476,12 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "proteins of each source (sequence tags; sliding ladders, i.e. masses read as residue sums from any start or to any end of a "
                      "protein, instead of terminal ladders; precursor ladders only with precursor_ladders true) are characterized when their candidate score "
                      "(-log10 of the chance probability of their matches) exceeds that of the best decoy candidate of the same source in the same "
-                     "spectrum by 2.5 + log10 of the spectra searched + log10 of the sources searched (native_source_correction; at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
+                     "spectrum by 2.3 + log10 of the spectra searched + log10 of the sources searched (native_source_correction; at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
                      "determined mass, one per protein (the better one); without native, each spectrum reports its best PrSM only. Gapped tags "
                      "are not used, with the raw spectra two more paths per candidate protein and extension mode are scored on them (the "
                      "next-ranked within one blind modification's penalty of the best), and at least one residual round of chimeric_rounds is searched (co-isolated "
                      "proteins). A PrSM beside a better PrSM of its spectrum is kept only with evidence of its own: the chance probability of its "
-                     "matched masses that no better kept PrSM matched (UniqueMasses) must be below 10^-(2.5 + log10 of the target proteins) "
+                     "matched masses that no better kept PrSM matched (UniqueMasses) must be below 10^-(2.3 + log10 of the target proteins) "
                      "(UniqueScore), so that a homolog of the spectrum's protein, which matches that protein's fragments, is not reported beside it. "
                      "Needs decoys in the database (DECOY prefix); without them, the candidates are chosen as without the option.");
   defaults_.setValidStrings("native", {"true", "false"});
@@ -588,8 +588,9 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("native_margin", native_margin_default,
                      "With native: the base of the decoy margin, i.e. how far the candidate score of a protein (-log10 of the chance "
                      "probability of its matches) must exceed that of the best decoy candidate of its source in the spectrum before log10 "
-                     "of the spectra and of the sources is added. 2.5 (default): a decoy-level candidate passes in about 10^-2.5 of the "
-                     "runs. A lower value keeps more proteins and more chance candidates (2: about 10^-2). The stricter margin of a sliding "
+                     "of the spectra and of the sources is added. 2.3 (default): the candidate must be 200 times less likely by chance than the best decoy of its source, and a "
+                     "decoy-level candidate passes in about 1 of 200 runs per source. A lower value keeps more proteins and more chance "
+                     "candidates (2: 100 times), a higher one fewer (2.5: about 300 times). The stricter margin of a sliding "
                      "ladder with an undetermined terminus (this value twice + the logarithms) and the unique-mass test of a second PrSM of "
                      "a spectrum follow it. For trials; needs native and decoys in the database.",
                      {"advanced"});
@@ -597,9 +598,9 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("native_source_correction", "true",
                      "With native: a protein is kept when it passes the decoy margin in any candidate source, so the margin is raised by "
                      "log10 of the sources searched (2: sequence tags and sliding ladders; 3 with precursor_ladders true), beside log10 of "
-                     "the spectra, and a decoy-level candidate passes in about 10^-2.5 of the runs whatever the sources. The stricter margin "
+                     "the spectra, and a decoy-level candidate passes in about 10^-native_margin (1 of 200) of the runs whatever the sources. The stricter margin "
                      "of a sliding ladder with an undetermined terminus is raised by the same amount; the unique-mass test of a second PrSM "
-                     "of a spectrum (one test per PrSM) is not. 'false': the margin without the source term (2.5 + log10 of the spectra), "
+                     "of a spectrum (one test per PrSM) is not. 'false': the margin without the source term (native_margin + log10 of the spectra), "
                      "as before this option. Needs native and decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_source_correction", {"true", "false"});
@@ -1998,6 +1999,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // The margin holds per spectrum: a run of N spectra makes N such tests, so native_margin is raised by log10 N (Bonferroni over the
   // spectra searched; one spectrum keeps 2.5). Without it, runs of hundreds to thousands of spectra (PXD047341 Lab7 ADH 6053, GroEL 1491)
   // called null-database proteins in 0.5-5% of their spectra, about N x 10^-2.5 as the per-spectrum margin predicts.
+  // 2026-11-30: the base is 2.3 (200 times per source) with the source term on: 2.3 + log10 N + log10 K, i.e. 2.60 for one spectrum and
+  // two sources. On the targeted and blind development spectra (decoy seeds 1-3) the expected proteins, the mAb chains and the
+  // null-database calls were those of 2.5 without the source term.
   const bool native_rule = native_ && decoy_factor_ > 0;
   if (native_ && ! native_rule)
   {
