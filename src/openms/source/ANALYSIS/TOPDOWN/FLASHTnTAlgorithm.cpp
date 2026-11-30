@@ -559,11 +559,13 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
                      "terminus, which uses the blind shifts allowed. true: per spectrum, the highest-scoring target candidate that passed "
                      "the decoy margin gives the offset: for each side of the protein, the start (or end) from which the most deconvolved "
-                     "masses lie on the unshifted residue sums of the ion types within 30 ppm is taken, and the offset is the median ppm "
-                     "error of the masses of the sides with at least 8 such masses. Every mass of the spectrum is divided by "
-                     "1 + offset x 10^-6 before any candidate is extended; no penalty, no blind shift. Fewer than 8 masses or no "
-                     "candidate: no correction. The offset is logged per spectrum (MassOffset lines). The candidate scores and the "
-                     "raw-spectrum annotation, which has its own calibration, are not changed. Needs native and decoys in the database.",
+                     "masses lie on the unshifted residue sums of the ion types within 30 ppm is searched, by the densest 10 ppm of their "
+                     "errors: a side counts when that window holds at least 8 masses and more than a flat spread of the side's errors "
+                     "explains (Poisson, P below 0.001), and two sides must agree within 10 ppm. The offset is the median error in the "
+                     "windows. Every mass of the spectrum is divided by 1 + offset x 10^-6 before any candidate is extended; no "
+                     "penalty, no blind shift. No side passing or no candidate: no correction. The offset is logged per spectrum "
+                     "(MassOffset lines). The candidate scores are not changed; the raw spectra are not changed either, and the "
+                     "raw-spectrum annotation reads their offset itself (calibration_estimate best). Needs native and decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_mass_offset", {"true", "false"});
   defaults_.setValue("native_termini_shift_rule", "false",
@@ -805,6 +807,12 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_.setValue("tol", param_.getValue("raw:tol"));
   annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
   annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
+  // native_mass_offset: the deconvolved masses are corrected, the raw spectra are not; the annotation finds a spectrum's offset by itself
+  // with the better of the median and the densest-window calibration (the median of all matches does not find an offset near the tolerance)
+  if (param_.getValue("native").toString() == "true" && param_.getValue("native_mass_offset").toString() == "true")
+  {
+    annotator_param_.setValue("calibration_estimate", "best");
+  }
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";
@@ -4265,7 +4273,6 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     // margin, is removed from the deconvolved masses and from the tags of the spectrum before the first extension (see the option).
     if (native_mass_offset_ && native_rule)
     {
-      native_mass_factor_.clear();
       const auto offset_ion_types = param_.getValue("ion_type").toStringVector();
       std::vector<double> n_ions, c_ions; // the mass a fragment of the type adds to the residue sum of its side
       for (const auto& t : offset_ion_types)
@@ -4327,27 +4334,43 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
             }
           }
         };
-        std::vector<double> all_errors, errors, best_errors;
+        // per side: the anchor with the densest 10 ppm of errors; the side counts when that window is beyond a flat spread of the
+        // side's errors (FLASHAnnotatorAlgorithm::densestErrorWindow). Two sides that pass must agree within the window width.
+        std::vector<double> all_errors, errors;
         std::string sides;
-        for (bool n_side : {true, false})
+        double side_offset[2] = {0, 0};
+        int side_count[2] = {0, 0}, side_anchor[2] = {-1, -1};
+        std::vector<double> side_errors[2];
+        for (int side = 0; side < 2; side++)
         {
+          const bool n_side = side == 0;
           const auto& ions = n_side ? n_ions : c_ions;
           if (ions.empty()) continue;
-          best_errors.clear();
-          int best_anchor = -1;
           for (int anchor = n_side ? 0 : 1; anchor <= (n_side ? len - 1 : len); anchor++)
           {
             errorsFrom(anchor, n_side, ions, errors);
-            if (errors.size() > best_errors.size())
-            {
-              best_errors.swap(errors);
-              best_anchor = anchor;
-            }
+            if (errors.size() < offset_min_masses || (int)errors.size() <= side_count[side]) continue;
+            double o = 0;
+            int k = 0;
+            if (! FLASHAnnotatorAlgorithm::densestErrorWindow(errors, offset_window * 1e6, o, k, 10.0, (int)offset_min_masses) || k <= side_count[side]) continue;
+            side_count[side] = k;
+            side_offset[side] = o;
+            side_anchor[side] = anchor;
+            side_errors[side].clear();
+            for (double e : errors)
+              if (std::abs(e - o) <= 5.0) side_errors[side].push_back(e);
           }
-          if (best_errors.size() < offset_min_masses) continue;
-          all_errors.insert(all_errors.end(), best_errors.begin(), best_errors.end());
-          sides += std::string(sides.empty() ? "" : ", ") + (n_side ? "N from " + std::to_string(best_anchor + 1) : "C to " + std::to_string(best_anchor)) + ": "
-                   + std::to_string(best_errors.size());
+          if (side_count[side] > 0)
+          {
+            sides += std::string(sides.empty() ? "" : ", ") + (n_side ? "N from " + std::to_string(side_anchor[side] + 1) : "C to " + std::to_string(side_anchor[side])) + ": "
+                     + std::to_string(side_count[side]) + " at " + StringUtils::number(side_offset[side], 1);
+          }
+        }
+        const bool both = side_count[0] > 0 && side_count[1] > 0;
+        if (both && std::abs(side_offset[0] - side_offset[1]) > 10.0) sides += " (sides disagree: no correction)";
+        else
+        {
+          for (int side = 0; side < 2; side++) all_errors.insert(all_errors.end(), side_errors[side].begin(), side_errors[side].end());
         }
         double offset = 0;
         if (all_errors.size() >= offset_min_masses)
@@ -4364,17 +4387,6 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           OPENMS_LOG_INFO << "MassOffset\t" << dspecs[d].getScanNumber() << '\t' << best->getAccession() << '\t' << all_errors.size() << '\t'
                           << (all_errors.size() >= offset_min_masses ? StringUtils::number(offset, 2) : std::string("none")) << '\t' << sides << std::endl;
         }
-      }
-      // the raw spectra already loaded get the same factor (those loaded later: loadRawSpectra_), so that the raw-spectrum annotation
-      // meets the corrected proteoforms; its own calibration then fits what is left
-      native_mass_factor_ = factor_of_scan;
-      for (const auto& [scan, factor] : factor_of_scan)
-      {
-        const auto slot = raw_slot_.find(scan);
-        if (slot == raw_slot_.end()) continue;
-        auto& peaks = raw_peaks_[slot->second];
-        for (auto& mz : peaks.mzs) mz *= factor;
-        if (! peaks.bucket_start.empty()) peaks.indexBuckets();
       }
       if (! factor_of_scan.empty())
       {
@@ -6033,16 +6045,6 @@ void FLASHTnTAlgorithm::loadRawSpectra_(const std::set<int>& scans)
     profile_count += FLASHAnnotatorAlgorithm::toCentroidedPeakArrays(raw_spectra_[i], raw_peaks_[i]) ? 1 : 0;
     raw_spectra_[i].clear(false); // the precursor information stays
     raw_spectra_[i].shrink_to_fit();
-  }
-  if (! native_mass_factor_.empty())
-  {
-    for (const auto& [scan, slot] : raw_slot_)
-    {
-      const auto factor = native_mass_factor_.find(scan);
-      if (slot < (int)first || factor == native_mass_factor_.end()) continue;
-      for (auto& mz : raw_peaks_[slot].mzs) mz *= factor->second;
-      if (! raw_peaks_[slot].bucket_start.empty()) raw_peaks_[slot].indexBuckets();
-    }
   }
   raw_profile_count_ += profile_count;
 }

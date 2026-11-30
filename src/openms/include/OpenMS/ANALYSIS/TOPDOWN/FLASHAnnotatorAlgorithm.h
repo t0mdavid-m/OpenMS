@@ -279,6 +279,16 @@ public:
   */
   bool precursorEnvelope(const PeakArrays& spec, double mass, double low, double high, int& decoy_matched, int& decoy_tried);
 
+  /**
+    @brief The systematic part of ppm errors that are a mix of real matches (a narrow peak at the offset) and chance matches (flat
+    over the search range). The densest window of @p window ppm in the sorted @p errors is taken; it is accepted when its count k is at
+    least @p min_count and beyond a flat distribution of all the errors over +-@p range (Poisson, expected n x window / (2 x range),
+    P(X >= k) below @p p_max). One fixed rule for every spectrum.
+    @return true if accepted; then @p offset is the median of the errors in the window and @p count their number
+  */
+  static bool densestErrorWindow(std::vector<double> errors, double range, double& offset, int& count, double window = 10.0, int min_count = 8,
+                                 double p_max = 1e-3);
+
   /// a candidate proteoform of one protein in one spectrum, for chooseCandidate
   struct OPENMS_DLLAPI Candidate
   {
@@ -368,9 +378,10 @@ private:
   /// matchEnvelope_ once the window of the most abundant peak may hold a peak; @p base = mass + z * proton, @p scale = cal_factor / z
   bool searchEnvelope_(const PeakArrays& spec, const PeakOccupancy& occupancy, double base, double scale, int bin, EnvelopeMatch& match) const;
   /// the median ppm error of the calibration envelopes, or 0 if there are fewer than min_calibration_envelopes_
-  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count) const;
+  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, bool densest) const;
   /// annotate one PrSM (without the scores, which are computed afterwards); @p sorted_intensities: the spectrum's intensities, sorted
-  void annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result) const;
+  /// @p estimate: the calibration estimate used (0 median, 1 densest; -1: as calibration_estimate says, both and the better score for "best")
+  void annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result, int estimate = -1) const;
 
   /**
     @brief Read the ion types present in one spectrum (ion_type_detection). Complementary types are tested as sets (b with y, a with x,
@@ -457,6 +468,7 @@ private:
   double cal_tol_ = 20.0;
   bool calibrate_on_ = true;
   bool calibration_all_ions_ = false;
+  int calibration_estimate_ = 0; ///< calibration_estimate: 0 median, 1 densest, 2 best (both, the higher score)
   int min_peaks_ = 3;
   int min_peaks_small_ = 2;
   std::vector<double> terminal_calibration_ {0.479, 0.697};

@@ -114,6 +114,14 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "all: every annotated ion type, i.e. the ion types of the spectrum's fragmentation. The pass (calibration_tol) and the "
                      "minimum of 5 envelopes are the same; with b and y as the only ion types both choices are the same.");
   defaults_.setValidStrings("calibration_ions", {"by", "all"});
+  defaults_.setValue("calibration_estimate", "median",
+                     "How the calibration is read from the errors of the envelopes matched at calibration_tol (trial). median: the median "
+                     "of all of them; chance matches, which are spread over the whole window, pull it towards 0, so an offset near or "
+                     "beyond 'tol' is not found. densest: the median of the densest 10 ppm of the errors, taken only when that window "
+                     "holds at least 5 envelopes and more than a flat spread explains (Poisson, P below 0.001); otherwise no correction. "
+                     "best: the PrSM is annotated with each estimate and the annotation with more matched fragments beyond those of its "
+                     "decoy shifts is kept (the median one if equal; targets and decoys alike; twice the time).");
+  defaults_.setValidStrings("calibration_estimate", {"median", "densest", "best"});
   defaults_.setValue("calibration_tol", 20.0, "Tolerance (ppm) of the calibration pass.");
   defaults_.setMinFloat("calibration_tol", 0.0);
 
@@ -271,6 +279,7 @@ void FLASHAnnotatorAlgorithm::updateMembers_()
   calibrate_on_ = param_.getValue("calibrate").toString() == "true";
   cal_tol_ = param_.getValue("calibration_tol");
   calibration_all_ions_ = param_.getValue("calibration_ions").toString() == "all";
+  calibration_estimate_ = param_.getValue("calibration_estimate").toString() == "densest" ? 1 : (param_.getValue("calibration_estimate").toString() == "best" ? 2 : 0);
   min_peaks_ = param_.getValue("min_peaks");
   min_rel_iso_ = param_.getValue("min_rel_isotope_intensity");
   min_cos_ = param_.getValue("min_cos");
@@ -834,7 +843,7 @@ bool FLASHAnnotatorAlgorithm::searchEnvelope_(const PeakArrays& spec, const Peak
   return true;
 }
 
-double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count) const
+double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, bool densest) const
 {
   count = 0;
   if (spec.mzs.empty()) return 0;
@@ -907,6 +916,12 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
 
   count = (int)errors.size();
   if (count < min_calibration_envelopes_) return 0;
+  if (densest)
+  {
+    double offset = 0;
+    int in_window = 0;
+    return densestErrorWindow(errors, cal_tol_, offset, in_window, 10.0, min_calibration_envelopes_) ? offset : 0.0;
+  }
   const Size mid = errors.size() / 2;
   std::nth_element(errors.begin(), errors.begin() + mid, errors.end());
   double median = errors[mid];
@@ -917,8 +932,45 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
   return median;
 }
 
-void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result) const
+bool FLASHAnnotatorAlgorithm::densestErrorWindow(std::vector<double> errors, double range, double& offset, int& count, double window, int min_count,
+                                                double p_max)
 {
+  offset = 0;
+  count = 0;
+  if (errors.empty() || range <= 0) return false;
+  std::sort(errors.begin(), errors.end());
+  Size best_first = 0, best_count = 0, last = 0;
+  for (Size first = 0; first < errors.size(); first++)
+  {
+    while (last < errors.size() && errors[last] - errors[first] <= window) last++;
+    if (last - first > best_count)
+    {
+      best_count = last - first;
+      best_first = first;
+    }
+  }
+  const double expected = std::max(0.5, (double)errors.size() * window / (2 * range));
+  if ((int)best_count < min_count || boost::math::gamma_p((double)best_count, expected) >= p_max) return false; // P(X >= k), X ~ Poisson
+  count = (int)best_count;
+  const Size mid = best_first + best_count / 2;
+  offset = best_count % 2 == 1 ? errors[mid] : 0.5 * (errors[mid - 1] + errors[mid]);
+  return true;
+}
+
+void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result,
+                                          int estimate) const
+{
+  if (estimate < 0 && calibration_estimate_ == 2 && calibrate_on_)
+  {
+    Result other;
+    annotateOne_(spec, sorted_intensities, prsm, result, 0);
+    annotateOne_(spec, sorted_intensities, prsm, other, 1);
+    // the scores are computed later, over the PrSMs of a spectrum: here the matched fragments beyond the PrSM's own decoy fragments decide
+    const double sets = std::max<double>(1.0, (double)decoy_shifts_.size());
+    if (other.matched_fragments - other.decoy_matched_fragments / sets > result.matched_fragments - result.decoy_matched_fragments / sets) result = std::move(other);
+    return;
+  }
+  const bool densest = estimate < 0 ? calibration_estimate_ == 1 : estimate == 1;
   auto density_at = [&spec](double mz) { return densityAt_(spec, mz); };
   auto rank_of = [&sorted_intensities](double intensity) { return rankOf_(sorted_intensities, intensity); };
   std::vector<Fragment> fragments, span_fragments;
@@ -929,7 +981,7 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
   result.envelopes.clear();
 
   int cal_count = 0;
-  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count) : 0.0;
+  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count, densest) : 0.0;
   const double cal_factor = 1.0 + cal_ppm * 1e-6;
   result.calibration_ppm = cal_ppm;
   result.calibration_envelopes = cal_count;
