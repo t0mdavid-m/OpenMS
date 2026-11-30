@@ -590,6 +590,12 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "No dense window: no correction. The precursor masses, the candidate scores and the raw spectra are not changed.",
                      {"advanced"});
   defaults_.setValidStrings("run_mass_offset", {"false", "ms2", "both"});
+  defaults_.setValue("mass_offset_report", "",
+                     "Diagnostic output of native_mass_offset / run_mass_offset: a file with one row per spectrum (S: scan, retention time, "
+                     "MS level, precursor m/z, charge and mass, the candidate protein, the number of masses of the spectrum's own offset, "
+                     "that offset in ppm, the precursor error in ppm with run_mass_offset both) and one row per mass of an offset (M: scan, "
+                     "fragment mass, error in ppm, intensity, charge, side 0 N / 1 C). Empty (default): no file. The results are not changed.",
+                     {"advanced"});
   defaults_.setValue("native_mass_offset", "false",
                      "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
@@ -4354,6 +4360,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       std::vector<std::string> sides_of(dspecs.size()), protein_of_offset(dspecs.size());
       // run_mass_offset both: the error (ppm) of the precursor mass against the candidate's masses that need nothing but the sequence
       std::vector<double> precursor_error(dspecs.size(), std::numeric_limits<double>::quiet_NaN());
+      // mass_offset_report: per spectrum the masses of its offset: fragment mass, error (ppm), intensity, charge, side (0: N, 1: C)
+      const std::string offset_report = param_.getValue("mass_offset_report").toString();
+      std::vector<std::vector<std::array<double, 5>>> report_masses(offset_report.empty() ? 0 : dspecs.size());
 #pragma omp parallel for schedule(dynamic)
       for (int d = 0; d < (int)dspecs.size(); d++)
       {
@@ -4402,8 +4411,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           if (std::abs(nearest) <= offset_window) precursor_error[d] = nearest * 1e6;
         }
         // the errors (ppm) of the masses on the residue sums from the anchor (a start for the N side, an end for the C side)
-        auto errorsFrom = [&](int anchor, bool n_side, const std::vector<double>& ions, std::vector<double>& errors) {
+        auto errorsFrom = [&](int anchor, bool n_side, const std::vector<double>& ions, std::vector<double>& errors, std::vector<double>* hits = nullptr) {
           errors.clear();
+          if (hits != nullptr) hits->clear();
           for (double ion : ions)
           {
             for (int j = n_side ? anchor + 1 : anchor - 1; n_side ? j < len : j > 0; j += n_side ? 1 : -1)
@@ -4415,7 +4425,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
               double e = 2 * offset_window;
               if (it != masses.end() && std::abs(*it - t) / t < std::abs(e)) e = (*it - t) / t;
               if (it != masses.begin() && std::abs(*(it - 1) - t) / t < std::abs(e)) e = (*(it - 1) - t) / t;
-              if (std::abs(e) <= offset_window) errors.push_back(e * 1e6);
+              if (std::abs(e) <= offset_window)
+              {
+                errors.push_back(e * 1e6);
+                if (hits != nullptr) hits->push_back(t * (1 + e)); // the matched mass
+              }
             }
           }
         };
@@ -4462,6 +4476,28 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           std::sort(all_errors.begin(), all_errors.end());
           offset_of[d] = all_errors.size() % 2 == 1 ? all_errors[all_errors.size() / 2] : 0.5 * (all_errors[all_errors.size() / 2 - 1] + all_errors[all_errors.size() / 2]);
           masses_of[d] = all_errors.size();
+          if (! offset_report.empty())
+          {
+            std::vector<double> hits;
+            for (int side = 0; side < 2; side++)
+            {
+              if (side_count[side] == 0) continue;
+              errorsFrom(side_anchor[side], side == 0, side == 0 ? n_ions : c_ions, errors, &hits);
+              for (Size i = 0; i < errors.size(); i++)
+              {
+                if (std::abs(errors[i] - side_offset[side]) > 5.0) continue;
+                double intensity = 0, charge = 0, nearest = 1e9;
+                for (const auto& pg : dspecs[d])
+                {
+                  if (std::abs(pg.getMonoMass() - hits[i]) >= nearest) continue;
+                  nearest = std::abs(pg.getMonoMass() - hits[i]);
+                  intensity = pg.getIntensity();
+                  charge = pg.getRepAbsCharge();
+                }
+                report_masses[d].push_back({hits[i], errors[i], intensity, charge, (double)side});
+              }
+            }
+          }
         }
         sides_of[d] = sides;
         protein_of_offset[d] = best->getAccession();
@@ -4469,6 +4505,24 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       // run_mass_offset (default mode): one offset for the run, the densest 10 ppm of the offsets of the spectra whose candidate passed
       // the test above (at least 8 such spectra, beyond a flat spread), applied to the MS2 masses of every spectrum. The precursor masses
       // are not changed. native_mass_offset: each spectrum its own offset.
+      if (! offset_report.empty())
+      {
+        std::ofstream out(offset_report);
+        out << std::setprecision(10);
+        out << "S\tscan\tRT\tMSLevel\tprecursorMz\tprecursorCharge\tprecursorMass\tprotein\tmasses\toffset_ppm\tprecursor_error_ppm\n"
+            << "M\tscan\tfragmentMass\terror_ppm\tintensity\tcharge\tside\n";
+        for (Size d = 0; d < dspecs.size(); d++)
+        {
+          const auto& spec = dspecs[d].getOriginalSpectrum();
+          const bool own = masses_of[d] >= offset_min_masses;
+          out << "S\t" << dspecs[d].getScanNumber() << '\t' << spec.getRT() << '\t' << spec.getMSLevel() << '\t'
+              << (spec.getPrecursors().empty() ? 0.0 : spec.getPrecursors()[0].getMZ()) << '\t' << dspecs[d].getPrecursorCharge() << '\t'
+              << dspecs[d].getPrecursorPeakGroup().getMonoMass() << '\t' << protein_of_offset[d] << '\t' << masses_of[d] << '\t'
+              << (own ? std::to_string(offset_of[d]) : std::string("nan")) << '\t' << precursor_error[d] << '\n';
+          for (const auto& m : report_masses[d])
+            out << "M\t" << dspecs[d].getScanNumber() << '\t' << m[0] << '\t' << m[1] << '\t' << m[2] << '\t' << (int)m[3] << '\t' << (int)m[4] << '\n';
+        }
+      }
       double run_offset = 0;
       bool run_found = false;
       if (run_mass_offset_ && ! native_rule)
