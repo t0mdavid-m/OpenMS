@@ -577,6 +577,15 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "path. false: the next-ranked paths whatever their score.",
                      {"advanced"});
   defaults_.setValidStrings("native_path_window", {"true", "false"});
+  defaults_.setValue("run_mass_offset", "false",
+                     "Trial, without native: remove one systematic mass offset (m/z calibration) per run from the MS2 masses before the "
+                     "extension. Per spectrum, its highest-scoring target candidate gives an offset as with native_mass_offset (the "
+                     "densest 10 ppm of the errors of the masses on its unshifted residue sums; at least 8 masses per side, beyond a "
+                     "flat spread, two sides agreeing); the run offset is the median of the densest 10 ppm of these spectrum offsets "
+                     "(at least 8 spectra, beyond a flat spread), and every MS2 mass of the run is divided by 1 + offset x 10^-6. "
+                     "No dense window: no correction. The precursor masses, the candidate scores and the raw spectra are not changed.",
+                     {"advanced"});
+  defaults_.setValidStrings("run_mass_offset", {"true", "false"});
   defaults_.setValue("native_mass_offset", "false",
                      "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
@@ -917,6 +926,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   native_candidate_choice_ = native_ && param_.getValue("native_candidate_choice").toString() == "true";
   native_termini_shift_rule_ = param_.getValue("native_termini_shift_rule").toString() == "true";
   native_mass_offset_ = native_ && param_.getValue("native_mass_offset").toString() == "true";
+  run_mass_offset_ = ! native_ && param_.getValue("run_mass_offset").toString() == "true";
   native_raw_decision_ = native_ && ! native_candidate_choice_ && param_.getValue("native_raw_decision").toString() == "true";
   native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
@@ -4316,7 +4326,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
 
     // native_mass_offset (trial): the systematic mass offset of each spectrum, from its best target candidate that passed the decoy
     // margin, is removed from the deconvolved masses and from the tags of the spectrum before the first extension (see the option).
-    if (native_mass_offset_ && native_rule)
+    if ((native_mass_offset_ && native_rule) || (run_mass_offset_ && ! native_rule))
     {
       const auto offset_ion_types = param_.getValue("ion_type").toStringVector();
       std::vector<double> n_ions, c_ions; // the mass a fragment of the type adds to the residue sum of its side
@@ -4335,7 +4345,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       constexpr Size offset_min_masses = 8;
       std::map<int, double> factor_of_scan;
       Size corrected = 0;
-      for (Size d = 0; d < dspecs.size(); d++)
+      std::vector<double> offset_of(dspecs.size(), 0.0);
+      std::vector<Size> masses_of(dspecs.size(), 0);
+      std::vector<std::string> sides_of(dspecs.size()), protein_of_offset(dspecs.size());
+#pragma omp parallel for schedule(dynamic)
+      for (int d = 0; d < (int)dspecs.size(); d++)
       {
         // the highest-scoring target candidate of the spectrum (every candidate kept here passed the decoy margin of its source)
         const ProteinHit* best = nullptr;
@@ -4417,21 +4431,48 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         {
           for (int side = 0; side < 2; side++) all_errors.insert(all_errors.end(), side_errors[side].begin(), side_errors[side].end());
         }
-        double offset = 0;
         if (all_errors.size() >= offset_min_masses)
         {
           std::sort(all_errors.begin(), all_errors.end());
-          offset = all_errors.size() % 2 == 1 ? all_errors[all_errors.size() / 2] : 0.5 * (all_errors[all_errors.size() / 2 - 1] + all_errors[all_errors.size() / 2]);
-          const double factor = 1.0 / (1.0 + offset * 1e-6);
-          for (auto& pg : dspecs[d]) pg.setMonoisotopicMass(pg.getMonoMass() * factor);
-          factor_of_scan[dspecs[d].getScanNumber()] = factor;
-          corrected++;
+          offset_of[d] = all_errors.size() % 2 == 1 ? all_errors[all_errors.size() / 2] : 0.5 * (all_errors[all_errors.size() / 2 - 1] + all_errors[all_errors.size() / 2]);
+          masses_of[d] = all_errors.size();
         }
-        if (dspecs.size() <= 200 || all_errors.size() >= offset_min_masses)
+        sides_of[d] = sides;
+        protein_of_offset[d] = best->getAccession();
+      }
+      // run_mass_offset (default mode): one offset for the run, the densest 10 ppm of the offsets of the spectra whose candidate passed
+      // the test above (at least 8 such spectra, beyond a flat spread), applied to the MS2 masses of every spectrum. The precursor masses
+      // are not changed. native_mass_offset: each spectrum its own offset.
+      double run_offset = 0;
+      bool run_found = false;
+      if (run_mass_offset_ && ! native_rule)
+      {
+        std::vector<double> spectrum_offsets;
+        for (Size d = 0; d < dspecs.size(); d++)
+          if (masses_of[d] >= offset_min_masses) spectrum_offsets.push_back(offset_of[d]);
+        int in_window = 0;
+        run_found = FLASHAnnotatorAlgorithm::densestErrorWindow(spectrum_offsets, offset_window * 1e6, run_offset, in_window, 10.0, (int)offset_min_masses);
+        std::vector<double> sorted_offsets = spectrum_offsets;
+        std::sort(sorted_offsets.begin(), sorted_offsets.end());
+        auto quantile = [&](double q) { return sorted_offsets.empty() ? 0.0 : sorted_offsets[(Size)(q * (double)(sorted_offsets.size() - 1))]; };
+        OPENMS_LOG_INFO << "Run mass offset: " << spectrum_offsets.size() << " of " << dspecs.size() << " spectra with an offset of their own (quartiles "
+                        << StringUtils::number(quantile(0.25), 2) << ", " << StringUtils::number(quantile(0.5), 2) << ", " << StringUtils::number(quantile(0.75), 2)
+                        << " ppm); " << (run_found ? "run offset " + StringUtils::number(run_offset, 2) + " ppm from " + std::to_string(in_window) + " spectra, applied to all MS2 masses"
+                                                   : std::string("no run offset (no dense window)")) << std::endl;
+      }
+      for (Size d = 0; d < dspecs.size(); d++)
+      {
+        const bool own = native_rule && masses_of[d] >= offset_min_masses;
+        if (native_rule && (dspecs.size() <= 200 || own))
         {
-          OPENMS_LOG_INFO << "MassOffset\t" << dspecs[d].getScanNumber() << '\t' << best->getAccession() << '\t' << all_errors.size() << '\t'
-                          << (all_errors.size() >= offset_min_masses ? StringUtils::number(offset, 2) : std::string("none")) << '\t' << sides << std::endl;
+          OPENMS_LOG_INFO << "MassOffset\t" << dspecs[d].getScanNumber() << '\t' << protein_of_offset[d] << '\t' << masses_of[d] << '\t'
+                          << (own ? StringUtils::number(offset_of[d], 2) : std::string("none")) << '\t' << sides_of[d] << std::endl;
         }
+        if (! own && ! run_found) continue;
+        const double factor = 1.0 / (1.0 + (own ? offset_of[d] : run_offset) * 1e-6);
+        for (auto& pg : dspecs[d]) pg.setMonoisotopicMass(pg.getMonoMass() * factor);
+        factor_of_scan[dspecs[d].getScanNumber()] = factor;
+        corrected++;
       }
       if (! factor_of_scan.empty())
       {
@@ -4441,7 +4482,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           if (it != factor_of_scan.end()) tag.scaleMasses(it->second);
         }
       }
-      OPENMS_LOG_INFO << "Native mass offset: " << corrected << " of " << dspecs.size() << " spectra corrected" << std::endl;
+      OPENMS_LOG_INFO << (native_rule ? "Native mass offset: " : "Run mass offset: ") << corrected << " of " << dspecs.size() << " spectra corrected" << std::endl;
     }
 
     std::vector<int> stage_spectra = all_spectra;
