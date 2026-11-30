@@ -565,8 +565,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "windows. Every mass of the spectrum is divided by 1 + offset x 10^-6 before any candidate is extended; no "
                      "penalty, no blind shift. No side passing or no candidate: no correction. The offset is logged per spectrum "
                      "(MassOffset lines). The candidate scores are not changed; the raw spectra are not changed either, and the "
-                     "raw-spectrum annotation has to read their offset itself: give raw:calibration_estimate densest (or best) with it, "
-                     "the median does not find an offset near the tolerance. Needs native and decoys in the database.",
+                     "raw-spectrum annotation reads their offset itself (raw:calibration_estimate, window with native). Needs native and "
+                     "decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_mass_offset", {"true", "false"});
   defaults_.setValue("native_termini_shift_rule", "false",
@@ -664,8 +664,12 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(8): one unit of the raw score counts as one matched mass of the highest quality. 1: the plain sum.",
                      {"advanced"});
   defaults_.setMinFloat("raw:score_weight", 0.0);
-  defaults_.setValue("raw:calibration_estimate", aparam.getValue("calibration_estimate"), aparam.getDescription("calibration_estimate"), {"advanced"});
-  defaults_.setValidStrings("raw:calibration_estimate", {"median", "densest", "best", "window"});
+  defaults_.setValue("raw:calibration_estimate", "auto",
+                     "The calibration estimate of the raw-spectrum annotation. auto (default): window with native, median otherwise "
+                     "(with native a chance candidate must not be calibrated onto its few matches, and offsets near the tolerance occur; "
+                     "the lysate default waits for its own check). The others as in FLASHAnnotator: " + aparam.getDescription("calibration_estimate"),
+                     {"advanced"});
+  defaults_.setValidStrings("raw:calibration_estimate", {"auto", "median", "densest", "best", "window"});
   defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
   defaults_.setValidStrings("raw:calibrate", {"true", "false"});
   defaults_.setValue("scoring_model", "none",
@@ -816,7 +820,10 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_.setValue("tol", param_.getValue("raw:tol"));
   annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
   annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
-  annotator_param_.setValue("calibration_estimate", param_.getValue("raw:calibration_estimate"));
+  {
+    const std::string estimate = param_.getValue("raw:calibration_estimate").toString();
+    annotator_param_.setValue("calibration_estimate", estimate != "auto" ? estimate : (param_.getValue("native").toString() == "true" ? "window" : "median"));
+  }
   raw_score_weight_ = param_.getValue("raw:score_weight");
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
