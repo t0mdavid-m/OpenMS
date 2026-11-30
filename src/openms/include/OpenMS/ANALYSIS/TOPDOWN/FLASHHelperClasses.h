@@ -748,8 +748,8 @@ namespace OpenMS
       FLASHAnnotator, used when -ion_type is auto).
 
       fragmentationMethods: the method names the option takes after 'auto': HCD, CID, ETD, ECD, EThcD, EChcD, ECD-HCD, UVPD.
-      ionTypesOf: the ion types of a method: HCD, CID: b y; EThcD, EChcD, ECD-HCD: b c y z zp1; ETD, ECD: c zp1 y; UVPD: a b c x y z;
-      any other name (an unknown method): b y.
+      ionTypesOf: the ion types of a method: HCD, CID: a b y; EThcD, EChcD, ECD-HCD: b c y z zp1; ETD, ECD: c zp1 y; UVPD: a b c x y z;
+      any other name (an unknown method): a b y.
       fragmentationOf: the method of a spectrum from the activation of its first precursor as the file records it (mzML activation terms;
       a Thermo .raw file's activation type, its supplemental activation as EThcD/ETciD): ETD or ECD with a collisional activation (or
       EThcD, ETciD) is EThcD or ECD-HCD, ETD and ECD alone are ETD and ECD, beam-type CID is HCD, the other collisional activations
@@ -757,7 +757,7 @@ namespace OpenMS
       no precursor or the activation is none of these. Add-on ExD cells are recorded as the collisional activation they replace (HCD).
       countFragmentation: the MSn spectra of @p map per method ("" for unknown).
       resolveIonTypes: the ion types to search. @p ion_types other than {"auto"} are returned as given. With {"auto"}, a @p fragmentation
-      other than "auto" gives its ion types; "auto" gives the ion types of the methods counted in @p counts (unknown as b y, with a
+      other than "auto" gives its ion types; "auto" gives the ion types of the methods counted in @p counts (unknown as a b y, with a
       warning naming the count); if they need different ion types, the union of them (with a warning), or with @p allow_mixed {}, and the
       caller resolves each spectrum. @p summary describes the choice for the log.
     */

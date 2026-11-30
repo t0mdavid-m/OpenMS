@@ -464,7 +464,7 @@ std::vector<std::string> FLASHHelperClasses::ionTypesOf(const std::string& metho
   if (method == "EThcD" || method == "EChcD" || method == "ECD-HCD") return {"b", "c", "y", "z", "zp1"};
   if (method == "ETD" || method == "ECD") return {"c", "zp1", "y"};
   if (method == "UVPD") return {"a", "b", "c", "x", "y", "z"};
-  return {"b", "y"}; // HCD, CID, and an unknown method
+  return {"a", "b", "y"}; // HCD, CID, and an unknown method
 }
 
 std::string FLASHHelperClasses::fragmentationOf(const MSSpectrum& spectrum)
@@ -535,13 +535,13 @@ std::vector<std::string> FLASHHelperClasses::resolveIonTypes(const std::vector<s
   }
   if (counts.count("") > 0)
   {
-    OPENMS_LOG_WARN << "fragmentation auto: " << counts.at("") << " MSn spectra without a known activation in the file; their ion types are b y"
+    OPENMS_LOG_WARN << "fragmentation auto: " << counts.at("") << " MSn spectra without a known activation in the file; their ion types are a b y"
                     << " (give -fragmentation to set the method)" << std::endl;
   }
   if (pools.empty())
   {
-    summary = "ion types b y (fragmentation auto: no MSn spectrum)";
-    return {"b", "y"};
+    summary = "ion types a b y (fragmentation auto: no MSn spectrum)";
+    return ionTypesOf("");
   }
   if (pools.size() > 1)
   {

@@ -121,9 +121,12 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
   defaults_.setValidStrings("ion_type", {"b", "c", "a", "y", "z", "x", "zp1", "zp2"});
 
   defaults_.setValue("ion_type_detection", "false",
-                     "Read the ion types from each spectrum. 'false': every ion type of 'ion_type' is annotated. 'true': the ion types of "
-                     "'ion_type' are candidates (give all eight to let the spectrum decide), and for each PrSM only the ion types that "
-                     "the spectrum supports above chance are annotated. Complementary ion types are tested together, as sets: b with y, "
+                     "Choose the ion types of each PrSM within the pool of its spectrum. 'false': every ion type of the pool is annotated. "
+                     "'true': the pool gives the candidates, and for each PrSM only the ion types that the spectrum supports above chance "
+                     "are annotated. The pool is 'ion_type': with FLASHAnnotator -ion_type auto, the ion types of the spectrum's own "
+                     "fragmentation method (or of -fragmentation), e.g. a b y for HCD and CID, b c y z zp1 for EThcD, EChcD and ECD-HCD, "
+                     "c zp1 y for ETD and ECD, so a collisional spectrum is never given c or z ions; with ion types given explicitly, "
+                     "those for every spectrum. Complementary ion types are tested together, as sets: b with y, "
                      "a with x, and c with one of z, z+1 and z+2 (a type given without its partner is tested alone). A set is kept when "
                      "its bonds not covered by the sets already kept exceed those of the decoy shifts of even index (Poisson, P below "
                      "0.01 divided by the number of sets left); the strongest set is taken first. The kept ion types are reported per "

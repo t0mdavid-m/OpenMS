@@ -358,7 +358,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.addTag("protein_fdr", "advanced");
 
   defaults_.setValue("ion_type", std::vector<std::string> {"auto"},
-                     "Ion types to search. 'auto': the ion types of the fragmentation method (see fragmentation): HCD, CID: b y; EThcD, EChcD, "
+                     "Ion types to search. 'auto': the ion types of the fragmentation method (see fragmentation): HCD, CID: a b y; EThcD, EChcD, "
                      "ECD-HCD: b c y z zp1; ETD, ECD: c zp1 y; UVPD: a b c x y z (untested). Any list of b c a y z x zp1 zp2 (zp1, zp2: z+1, z+2) "
                      "is searched as given for every spectrum, whatever fragmentation says. The ion types searched are written in the IonTypes "
                      "column of the PrSM and proteoform outputs when they come from the fragmentation method.");
