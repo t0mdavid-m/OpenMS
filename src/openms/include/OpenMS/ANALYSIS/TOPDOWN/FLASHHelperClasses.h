@@ -379,6 +379,13 @@ namespace OpenMS
 
       std::string toString() const;
       const std::vector<double>& getMzs() const;
+      /// multiplies the tag's masses (and its flanking masses) by @p factor (the mass offset correction of a spectrum)
+      void scaleMasses(double factor)
+      {
+        for (auto& m : mzs_) m *= factor;
+        if (n_mass_ > 0) n_mass_ *= factor;
+        if (c_mass_ > 0) c_mass_ *= factor;
+      }
 
     private:
       std::string seq_, upper_seq_;

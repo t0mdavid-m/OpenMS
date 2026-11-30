@@ -554,6 +554,18 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "Needs the raw spectra (-raw_spectra); without -native the option does nothing.",
                      {"advanced"});
   defaults_.setValidStrings("native_raw_decision", {"true", "false"});
+  defaults_.setValue("native_mass_offset", "false",
+                     "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
+                     "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
+                     "terminus, which uses the blind shifts allowed. true: per spectrum, the highest-scoring target candidate that passed "
+                     "the decoy margin gives the offset: for each side of the protein, the start (or end) from which the most deconvolved "
+                     "masses lie on the unshifted residue sums of the ion types within 30 ppm is taken, and the offset is the median ppm "
+                     "error of the masses of the sides with at least 8 such masses. Every mass of the spectrum is divided by "
+                     "1 + offset x 10^-6 before any candidate is extended; no penalty, no blind shift. Fewer than 8 masses or no "
+                     "candidate: no correction. The offset is logged per spectrum (MassOffset lines). The candidate scores and the "
+                     "raw-spectrum annotation, which has its own calibration, are not changed. Needs native and decoys in the database.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_mass_offset", {"true", "false"});
   defaults_.setValue("native_termini_shift_rule", "false",
                      "Trial, with -native: which terminal fragments support a terminus in the native termini test (a terminus of a PrSM "
                      "without a proteoform mass is reported undetermined when its side has no more fragments than chance; the stricter "
@@ -854,6 +866,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   native_ladder_decoy_shifts_ = param_.getValue("native_ladder_decoy_shifts").toDoubleVector();
   native_candidate_choice_ = native_ && param_.getValue("native_candidate_choice").toString() == "true";
   native_termini_shift_rule_ = param_.getValue("native_termini_shift_rule").toString() == "true";
+  native_mass_offset_ = native_ && param_.getValue("native_mass_offset").toString() == "true";
   native_raw_decision_ = native_ && ! native_candidate_choice_ && param_.getValue("native_raw_decision").toString() == "true";
   native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
@@ -4248,6 +4261,132 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       return identified;
     };
 
+    // native_mass_offset (trial): the systematic mass offset of each spectrum, from its best target candidate that passed the decoy
+    // margin, is removed from the deconvolved masses and from the tags of the spectrum before the first extension (see the option).
+    if (native_mass_offset_ && native_rule)
+    {
+      native_mass_factor_.clear();
+      const auto offset_ion_types = param_.getValue("ion_type").toStringVector();
+      std::vector<double> n_ions, c_ions; // the mass a fragment of the type adds to the residue sum of its side
+      for (const auto& t : offset_ion_types)
+      {
+        if (t == "b") n_ions.push_back(Residue::getInternalToBIon().getMonoWeight());
+        else if (t == "c") n_ions.push_back(Residue::getInternalToCIon().getMonoWeight());
+        else if (t == "a") n_ions.push_back(Residue::getInternalToAIon().getMonoWeight());
+        else if (t == "y") c_ions.push_back(Residue::getInternalToYIon().getMonoWeight());
+        else if (t == "z") c_ions.push_back(Residue::getInternalToZIon().getMonoWeight());
+        else if (t == "zp1") c_ions.push_back(Residue::getInternalToZp1Ion().getMonoWeight());
+        else if (t == "zp2") c_ions.push_back(Residue::getInternalToZp2Ion().getMonoWeight());
+        else if (t == "x") c_ions.push_back(Residue::getInternalToXIon().getMonoWeight());
+      }
+      constexpr double offset_window = 30e-6, offset_min_fragment = 500.0;
+      constexpr Size offset_min_masses = 8;
+      std::map<int, double> factor_of_scan;
+      Size corrected = 0;
+      for (Size d = 0; d < dspecs.size(); d++)
+      {
+        // the highest-scoring target candidate of the spectrum (every candidate kept here passed the decoy margin of its source)
+        const ProteinHit* best = nullptr;
+        auto consider = [&](const std::vector<ProteinHit>& hits, std::pair<Size, Size> range) {
+          for (Size i = range.first; i < range.second; i++)
+          {
+            if (StringUtils::hasPrefix(hits[i].getAccession(), "DECOY")) continue;
+            if (best == nullptr || hits[i].getScore() > best->getScore()) best = &hits[i];
+          }
+        };
+        consider(protein_hits_, candidate_ranges[d]);
+        consider(ladder_candidates, ladder_ranges[d]);
+        if (best == nullptr || dspecs[d].empty()) continue;
+        const std::string& seq = best->getSequence();
+        const int len = (int)seq.size();
+        std::vector<double> prefix(len + 1, 0.0); // prefix[i]: the residue sum of the first i residues
+        for (int i = 0; i < len; i++)
+        {
+          const Residue* r = ResidueDB::getInstance()->getResidue((unsigned char)seq[i]);
+          prefix[i + 1] = prefix[i] + (r == nullptr ? 0.0 : r->getMonoWeight(Residue::Internal));
+        }
+        std::vector<double> masses;
+        masses.reserve(dspecs[d].size());
+        for (const auto& pg : dspecs[d]) masses.push_back(pg.getMonoMass());
+        std::sort(masses.begin(), masses.end());
+        // the errors (ppm) of the masses on the residue sums from the anchor (a start for the N side, an end for the C side)
+        auto errorsFrom = [&](int anchor, bool n_side, const std::vector<double>& ions, std::vector<double>& errors) {
+          errors.clear();
+          for (double ion : ions)
+          {
+            for (int j = n_side ? anchor + 1 : anchor - 1; n_side ? j < len : j > 0; j += n_side ? 1 : -1)
+            {
+              const double t = (n_side ? prefix[j] - prefix[anchor] : prefix[anchor] - prefix[j]) + ion;
+              if (t < offset_min_fragment) continue;
+              if (t * (1 - offset_window) > masses.back()) break;
+              const auto it = std::lower_bound(masses.begin(), masses.end(), t);
+              double e = 2 * offset_window;
+              if (it != masses.end() && std::abs(*it - t) / t < std::abs(e)) e = (*it - t) / t;
+              if (it != masses.begin() && std::abs(*(it - 1) - t) / t < std::abs(e)) e = (*(it - 1) - t) / t;
+              if (std::abs(e) <= offset_window) errors.push_back(e * 1e6);
+            }
+          }
+        };
+        std::vector<double> all_errors, errors, best_errors;
+        std::string sides;
+        for (bool n_side : {true, false})
+        {
+          const auto& ions = n_side ? n_ions : c_ions;
+          if (ions.empty()) continue;
+          best_errors.clear();
+          int best_anchor = -1;
+          for (int anchor = n_side ? 0 : 1; anchor <= (n_side ? len - 1 : len); anchor++)
+          {
+            errorsFrom(anchor, n_side, ions, errors);
+            if (errors.size() > best_errors.size())
+            {
+              best_errors.swap(errors);
+              best_anchor = anchor;
+            }
+          }
+          if (best_errors.size() < offset_min_masses) continue;
+          all_errors.insert(all_errors.end(), best_errors.begin(), best_errors.end());
+          sides += std::string(sides.empty() ? "" : ", ") + (n_side ? "N from " + std::to_string(best_anchor + 1) : "C to " + std::to_string(best_anchor)) + ": "
+                   + std::to_string(best_errors.size());
+        }
+        double offset = 0;
+        if (all_errors.size() >= offset_min_masses)
+        {
+          std::sort(all_errors.begin(), all_errors.end());
+          offset = all_errors.size() % 2 == 1 ? all_errors[all_errors.size() / 2] : 0.5 * (all_errors[all_errors.size() / 2 - 1] + all_errors[all_errors.size() / 2]);
+          const double factor = 1.0 / (1.0 + offset * 1e-6);
+          for (auto& pg : dspecs[d]) pg.setMonoisotopicMass(pg.getMonoMass() * factor);
+          factor_of_scan[dspecs[d].getScanNumber()] = factor;
+          corrected++;
+        }
+        if (dspecs.size() <= 200 || all_errors.size() >= offset_min_masses)
+        {
+          OPENMS_LOG_INFO << "MassOffset\t" << dspecs[d].getScanNumber() << '\t' << best->getAccession() << '\t' << all_errors.size() << '\t'
+                          << (all_errors.size() >= offset_min_masses ? StringUtils::number(offset, 2) : std::string("none")) << '\t' << sides << std::endl;
+        }
+      }
+      // the raw spectra already loaded get the same factor (those loaded later: loadRawSpectra_), so that the raw-spectrum annotation
+      // meets the corrected proteoforms; its own calibration then fits what is left
+      native_mass_factor_ = factor_of_scan;
+      for (const auto& [scan, factor] : factor_of_scan)
+      {
+        const auto slot = raw_slot_.find(scan);
+        if (slot == raw_slot_.end()) continue;
+        auto& peaks = raw_peaks_[slot->second];
+        for (auto& mz : peaks.mzs) mz *= factor;
+        if (! peaks.bucket_start.empty()) peaks.indexBuckets();
+      }
+      if (! factor_of_scan.empty())
+      {
+        for (auto& tag : tags_)
+        {
+          const auto it = factor_of_scan.find(tag.getScan());
+          if (it != factor_of_scan.end()) tag.scaleMasses(it->second);
+        }
+      }
+      OPENMS_LOG_INFO << "Native mass offset: " << corrected << " of " << dspecs.size() << " spectra corrected" << std::endl;
+    }
+
     std::vector<int> stage_spectra = all_spectra;
     for (Size s = 0; s < stages.size(); s++)
     {
@@ -5894,6 +6033,16 @@ void FLASHTnTAlgorithm::loadRawSpectra_(const std::set<int>& scans)
     profile_count += FLASHAnnotatorAlgorithm::toCentroidedPeakArrays(raw_spectra_[i], raw_peaks_[i]) ? 1 : 0;
     raw_spectra_[i].clear(false); // the precursor information stays
     raw_spectra_[i].shrink_to_fit();
+  }
+  if (! native_mass_factor_.empty())
+  {
+    for (const auto& [scan, slot] : raw_slot_)
+    {
+      const auto factor = native_mass_factor_.find(scan);
+      if (slot < (int)first || factor == native_mass_factor_.end()) continue;
+      for (auto& mz : raw_peaks_[slot].mzs) mz *= factor->second;
+      if (! raw_peaks_[slot].bucket_start.empty()) raw_peaks_[slot].indexBuckets();
+    }
   }
   raw_profile_count_ += profile_count;
 }

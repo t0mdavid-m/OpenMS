@@ -155,6 +155,7 @@ private:
   std::vector<MSSpectrum> raw_spectra_;
   std::vector<FLASHAnnotatorAlgorithm::PeakArrays> raw_peaks_;
   std::map<int, int> raw_slot_;
+  std::map<int, double> native_mass_factor_; ///< native_mass_offset: scan -> the factor its masses (and raw m/z) are multiplied by
   /// how many of the loaded raw spectra were profile spectra (centroided here)
   int raw_profile_count_ = 0;
   /// load the raw spectra of @p scans (raw_loader_) for annotateOnRawSpectra_
@@ -244,6 +245,7 @@ private:
   bool native_raw_decision_ = false;
   bool native_candidate_choice_ = false;
   bool native_termini_shift_rule_ = false;
+  bool native_mass_offset_ = false; ///< native_mass_offset: the spectrum's mass offset is removed before the extension
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
   /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once
