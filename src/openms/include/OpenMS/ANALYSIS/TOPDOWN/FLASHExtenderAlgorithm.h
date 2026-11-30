@@ -166,6 +166,15 @@ public:
     alternative_groups_ = groups && max_path_alternatives_ > 0;
   }
 
+  /// Trial (FLASHTnT native_path_pool / native_path_window): @p pool > 0 keeps, beside the candidate's first path, only the @p pool
+  /// distinct alternatives of the highest extension score pooled over the modes for the choice by the scorer; @p no_window takes the
+  /// alternatives of a mode in the order of their score without the margin (as the candidate groups do). Call after setPathAlternatives.
+  void setPathAlternativePool(int pool, bool no_window)
+  {
+    alternative_pool_ = max_path_alternatives_ > 0 ? std::max(0, pool) : 0;
+    alternative_no_window_ = no_window && max_path_alternatives_ > 0;
+  }
+
 protected:
   void updateMembers_() override;
   /// implemented for DefaultParamHandler
@@ -590,6 +599,8 @@ private:
   int path_alternative_margin_ = 0;
   bool alternative_raw_only_ = false;
   bool alternative_groups_ = false;
+  int alternative_pool_ = 0;
+  bool alternative_no_window_ = false;
   double alternative_raw_margin_ = 1.0;
   /// per database entry, its fixed modifications (position, mass) and their kinds (setFixedModifications); nullptr: none
   const std::vector<std::vector<std::pair<int, double>>>* fixed_masses_ = nullptr;

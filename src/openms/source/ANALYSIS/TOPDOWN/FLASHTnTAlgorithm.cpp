@@ -555,6 +555,23 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "Needs the raw spectra (-raw_spectra); without -native the option does nothing.",
                      {"advanced"});
   defaults_.setValidStrings("native_raw_decision", {"true", "false"});
+  defaults_.setValue("native_path_alternatives", native_path_alternatives,
+                     "Trial, with native: the path alternatives of a candidate protein that are scored on the raw spectrum, per extension "
+                     "mode and number of blind shifts (the next-ranked distinct paths; default 2).",
+                     {"advanced"});
+  defaults_.setMinInt("native_path_alternatives", 0);
+  defaults_.setValue("native_path_pool", 0,
+                     "Trial, with native: 0 (default): every path alternative competes with the candidate's first path. n > 0: only the n "
+                     "distinct alternatives (termini, shifts within 0.05 Da) of the highest extension score, pooled over the extension "
+                     "modes; the choice is logged (PathChoice lines: scan, protein, paths extended, paths kept, the rank of the chosen "
+                     "path by extension score).",
+                     {"advanced"});
+  defaults_.setMinInt("native_path_pool", 0);
+  defaults_.setValue("native_path_window", "true",
+                     "Trial, with native: true (default): the path alternatives of a mode are the paths within 19 points of its best "
+                     "path. false: the next-ranked paths whatever their score.",
+                     {"advanced"});
+  defaults_.setValidStrings("native_path_window", {"true", "false"});
   defaults_.setValue("native_mass_offset", "false",
                      "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
@@ -896,7 +913,9 @@ void FLASHTnTAlgorithm::updateMembers_()
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
   // keeps one path per mode, chosen among equal scores by the smaller modification mass without looking at the raw spectrum (a native
   // OMPF spectrum: 205-362 instead of 1-362 at the same score, with the weaker raw evidence).
-  path_alternatives_ = native_ ? native_path_alternatives : 0;
+  path_alternatives_ = native_ ? (int)param_.getValue("native_path_alternatives") : 0;
+  native_path_pool_ = param_.getValue("native_path_pool");
+  native_path_window_ = param_.getValue("native_path_window").toString() == "true";
   max_node_cntr_ = 400;
   if (native_)
   {
@@ -3819,6 +3838,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         // the chimeric search removes the masses of a spectrum's best PrSM before the next round
         extender.setReportMatchedMasses(chimeric_rounds_ > 0);
         extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin, native_raw_decision_, native_candidate_choice_);
+        extender.setPathAlternativePool(native_path_pool_, ! native_path_window_);
         // with raw-spectrum scoring, every candidate's PrSM is kept here and the best one per spectrum is chosen by the combined score in
         // annotateOnRawSpectra_: the extension score alone (deconvolved masses) picked another protein in 1 of 15 spectra of Eclip_1480
         // where TopPIC's protein had the better raw evidence (offline: 5252 -> 5451 PrSMs, 1435 -> 1500 proteoforms at 1%)

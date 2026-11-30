@@ -1309,7 +1309,7 @@ namespace OpenMS
     const int alternative_margin = loglr_ ? blindPenalty_(pro_masses.size(), 0, true) : path_alternative_margin_;
     const int margin = max_path_alternatives_ > 0 ? alternative_margin : 0;
 
-    if (alternative_raw_only_ || alternative_groups_)
+    if (alternative_raw_only_ || alternative_groups_ || alternative_no_window_)
     {
       // no margin: per number of blind shifts, the sinks in the order of their score, one score at a time, until the paths hold more
       // distinct proteoforms (protein length, modification mass within 0.05 Da) than alternatives are asked for
@@ -2367,6 +2367,44 @@ namespace OpenMS
           best = k;
           best_score = score;
         }
+      }
+      else if (variant_hits.size() > 1 && alternative_pool_ > 0)
+      {
+        // the first path and the alternative_pool_ distinct alternatives (termini and shifts) of the highest extension score, pooled over
+        // the modes; among them the best extension score + alternative_scorer_
+        auto same = [&](const ProteinHit& x, const ProteinHit& y) {
+          if ((int)x.getMetaValue(mi_start_position) != (int)y.getMetaValue(mi_start_position) || (int)x.getMetaValue(mi_end_position) != (int)y.getMetaValue(mi_end_position)) return false;
+          const std::vector<double> mx = x.getMetaValue(mi_modifications).toDoubleList(), my = y.getMetaValue(mi_modifications).toDoubleList();
+          if (mx.size() != my.size()) return false;
+          for (Size j = 0; j < mx.size(); j++)
+            if (std::abs(mx[j] - my[j]) >= 0.05) return false;
+          return true;
+        };
+        std::vector<Size> order;
+        for (Size k = 1; k < variant_hits.size(); k++) order.push_back(k);
+        std::stable_sort(order.begin(), order.end(), [&](Size x, Size y) { return variant_hits[x].getScore() > variant_hits[y].getScore(); });
+        std::vector<Size> kept {0};
+        for (Size k : order)
+        {
+          if ((int)kept.size() > alternative_pool_) break;
+          if (std::any_of(kept.begin(), kept.end(), [&](Size q) { return same(variant_hits[q], variant_hits[k]); })) continue;
+          kept.push_back(k);
+        }
+        // the rank of a kept path by its extension score (the first path keeps its place among them)
+        std::vector<Size> by_score = kept;
+        std::stable_sort(by_score.begin(), by_score.end(), [&](Size x, Size y) { return variant_hits[x].getScore() > variant_hits[y].getScore(); });
+        double best_score = 0;
+        for (Size j = 0; j < kept.size(); j++)
+        {
+          const double score = variant_hits[kept[j]].getScore() + alternative_scorer_(variant_hits[kept[j]]);
+          if (j > 0 && score <= best_score) continue;
+          best = kept[j];
+          best_score = score;
+        }
+        const Size rank = (Size)(std::find(by_score.begin(), by_score.end(), best) - by_score.begin()) + 1;
+#pragma omp critical(path_choice_log)
+        OPENMS_LOG_INFO << "PathChoice\t" << dspec.getScanNumber() << '\t' << variant_hits[best].getAccession() << '\t' << variant_hits.size() << '\t' << kept.size()
+                        << '\t' << rank << '\t' << (best == 0 ? "first path" : "alternative") << std::endl;
       }
       else if (variant_hits.size() > 1)
       {

@@ -185,6 +185,8 @@ private:
   std::function<double(const ProteinHit&)> alternativeRawScorer_(bool shift_corrected = true) const;
   /// path alternatives per candidate protein and extension mode (native: 2, else 0)
   int path_alternatives_ = 0;
+  int native_path_pool_ = 0;        ///< native_path_pool
+  bool native_path_window_ = true;  ///< native_path_window
   /// one PrSM per spectrum: the one with the lowest q-value among the PrSMs of its own FDR class (@p choice_qvalues, per PrSM of @p hits;
   /// each class counted against its own decoys before the choice), then a determined mass and termini, then the higher score, then the
   /// coverage, then the earlier PrSM; @p label and @p score_name go into the log line
