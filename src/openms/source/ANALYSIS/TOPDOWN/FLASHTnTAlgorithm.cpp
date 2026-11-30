@@ -659,7 +659,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
   defaults_.setValue("raw:calibration_estimate", aparam.getValue("calibration_estimate"), aparam.getDescription("calibration_estimate"), {"advanced"});
-  defaults_.setValidStrings("raw:calibration_estimate", {"median", "densest", "best"});
+  defaults_.setValidStrings("raw:calibration_estimate", {"median", "densest", "best", "window"});
   defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
   defaults_.setValidStrings("raw:calibrate", {"true", "false"});
   defaults_.setValue("scoring_model", "none",

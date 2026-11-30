@@ -120,8 +120,14 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "beyond 'tol' is not found. densest: the median of the densest 10 ppm of the errors, taken only when that window "
                      "holds at least 5 envelopes and more than a flat spread explains (Poisson, P below 0.001); otherwise no correction. "
                      "best: the PrSM is annotated with each estimate and the annotation with more matched fragments beyond those of its "
-                     "decoy shifts is kept (the median one if equal; targets and decoys alike; twice the time).");
-  defaults_.setValidStrings("calibration_estimate", {"median", "densest", "best"});
+                     "decoy shifts is kept (the median one if equal; targets and decoys alike; twice the time). "
+                     "window: median, densest and best take, per fragment and charge, the peak nearest to the uncalibrated position within "
+                     "calibration_tol, which in a dense spectrum is often a chance peak nearer than the real one, so their estimates are "
+                     "biased towards 0. window instead records every offset within 30 ppm (calibration_tol is not used) at which a peak at "
+                     "the most abundant isotope has the envelope's other isotope peaks at the same offset (within half of tol; at least "
+                     "min_peaks), and takes the densest 10 ppm of these offsets by the rule of densest; no calibration if no window "
+                     "passes. In every case the decoy shifts are annotated with the calibration of the PrSM.");
+  defaults_.setValidStrings("calibration_estimate", {"median", "densest", "best", "window"});
   defaults_.setValue("calibration_tol", 20.0, "Tolerance (ppm) of the calibration pass.");
   defaults_.setMinFloat("calibration_tol", 0.0);
 
@@ -279,7 +285,10 @@ void FLASHAnnotatorAlgorithm::updateMembers_()
   calibrate_on_ = param_.getValue("calibrate").toString() == "true";
   cal_tol_ = param_.getValue("calibration_tol");
   calibration_all_ions_ = param_.getValue("calibration_ions").toString() == "all";
-  calibration_estimate_ = param_.getValue("calibration_estimate").toString() == "densest" ? 1 : (param_.getValue("calibration_estimate").toString() == "best" ? 2 : 0);
+  {
+    const std::string estimate = param_.getValue("calibration_estimate").toString();
+    calibration_estimate_ = estimate == "densest" ? 1 : (estimate == "best" ? 2 : (estimate == "window" ? 3 : 0));
+  }
   min_peaks_ = param_.getValue("min_peaks");
   min_rel_iso_ = param_.getValue("min_rel_isotope_intensity");
   min_cos_ = param_.getValue("min_cos");
@@ -843,14 +852,17 @@ bool FLASHAnnotatorAlgorithm::searchEnvelope_(const PeakArrays& spec, const Peak
   return true;
 }
 
-double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, bool densest) const
+double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, int estimate) const
 {
   count = 0;
   if (spec.mzs.empty()) return 0;
   const int size = (int)spec.mzs.size();
   const double min_mz = spec.mzs.front();
   const double max_mz = spec.mzs.back();
-  const double tol = cal_tol_ * 1e-6;
+  const bool window = estimate == 3, densest = estimate == 1;
+  constexpr double window_range = 30.0; // ppm, the search range of the window estimate
+  const double tol = (window ? window_range : cal_tol_) * 1e-6;
+  const double isotope_tol = 0.5 * tol_ * 1e-6; // window: the isotopes of an envelope share its offset
   std::vector<double> errors;
 
   for (const auto& f : fragments)
@@ -871,6 +883,27 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
       const double high = (base + table_.iso_index[end - 1] * Constants::C13C12_MASSDIFF_U) / z;
       if (low * (1 - tol) > max_mz) continue;
       if (high * (1 + tol) < min_mz) break; // higher charges are further below
+
+      if (window)
+      {
+        // every peak within the range of the most abundant isotope is a candidate offset; it counts when the other isotopes have peaks at
+        // the same offset (at least min_peaks_ of the envelope in all)
+        const double apex_target = (base + table_.iso_index[apex] * Constants::C13C12_MASSDIFF_U) / z;
+        for (int i = firstPeakAtOrAbove(spec, apex_target * (1 - tol)); i < size && spec.mzs[i] <= apex_target * (1 + tol); i++)
+        {
+          const double scale = spec.mzs[i] / apex_target;
+          int matched = 1, unsearched = predicted - 1, lb = 0;
+          for (int j = begin; j < end && matched + unsearched >= min_peaks_; j++)
+          {
+            if (j == apex) continue;
+            const double t = (base + table_.iso_index[j] * Constants::C13C12_MASSDIFF_U) / z * scale;
+            unsearched--;
+            if (nearestPeak(spec, 0, size, t, t * isotope_tol, lb) >= 0) matched++;
+          }
+          if (matched >= min_peaks_) errors.push_back((scale - 1.0) * 1e6);
+        }
+        continue;
+      }
 
       // the error is measured on the monoisotopic peak if it is kept and matched, else on the most abundant one
       double target = (base + table_.iso_index[apex] * Constants::C13C12_MASSDIFF_U) / z;
@@ -916,11 +949,11 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
 
   count = (int)errors.size();
   if (count < min_calibration_envelopes_) return 0;
-  if (densest)
+  if (densest || window)
   {
     double offset = 0;
     int in_window = 0;
-    return densestErrorWindow(errors, cal_tol_, offset, in_window, 10.0, min_calibration_envelopes_) ? offset : 0.0;
+    return densestErrorWindow(errors, window ? window_range : cal_tol_, offset, in_window, 10.0, min_calibration_envelopes_) ? offset : 0.0;
   }
   const Size mid = errors.size() / 2;
   std::nth_element(errors.begin(), errors.begin() + mid, errors.end());
@@ -970,7 +1003,7 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
     if (other.matched_fragments - other.decoy_matched_fragments / sets > result.matched_fragments - result.decoy_matched_fragments / sets) result = std::move(other);
     return;
   }
-  const bool densest = estimate < 0 ? calibration_estimate_ == 1 : estimate == 1;
+  const int used_estimate = estimate < 0 ? calibration_estimate_ : estimate;
   auto density_at = [&spec](double mz) { return densityAt_(spec, mz); };
   auto rank_of = [&sorted_intensities](double intensity) { return rankOf_(sorted_intensities, intensity); };
   std::vector<Fragment> fragments, span_fragments;
@@ -981,7 +1014,7 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
   result.envelopes.clear();
 
   int cal_count = 0;
-  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count, densest) : 0.0;
+  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count, used_estimate) : 0.0;
   const double cal_factor = 1.0 + cal_ppm * 1e-6;
   result.calibration_ppm = cal_ppm;
   result.calibration_envelopes = cal_count;

@@ -378,9 +378,10 @@ private:
   /// matchEnvelope_ once the window of the most abundant peak may hold a peak; @p base = mass + z * proton, @p scale = cal_factor / z
   bool searchEnvelope_(const PeakArrays& spec, const PeakOccupancy& occupancy, double base, double scale, int bin, EnvelopeMatch& match) const;
   /// the median ppm error of the calibration envelopes, or 0 if there are fewer than min_calibration_envelopes_
-  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, bool densest) const;
+  /// @p estimate: 0 median, 1 densest (both on the nearest peak of each fragment and charge), 3 window (every envelope offset within +-30 ppm, densest)
+  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, int estimate) const;
   /// annotate one PrSM (without the scores, which are computed afterwards); @p sorted_intensities: the spectrum's intensities, sorted
-  /// @p estimate: the calibration estimate used (0 median, 1 densest; -1: as calibration_estimate says, both and the better score for "best")
+  /// @p estimate: the calibration estimate used (0 median, 1 densest, 3 window; -1: as calibration_estimate says, both and the better score for "best")
   void annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result, int estimate = -1) const;
 
   /**
@@ -468,7 +469,7 @@ private:
   double cal_tol_ = 20.0;
   bool calibrate_on_ = true;
   bool calibration_all_ions_ = false;
-  int calibration_estimate_ = 0; ///< calibration_estimate: 0 median, 1 densest, 2 best (both, the higher score)
+  int calibration_estimate_ = 0; ///< calibration_estimate: 0 median, 1 densest, 2 best (median and densest, the better), 3 window
   int min_peaks_ = 3;
   int min_peaks_small_ = 2;
   std::vector<double> terminal_calibration_ {0.479, 0.697};
