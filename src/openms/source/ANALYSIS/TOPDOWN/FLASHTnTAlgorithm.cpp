@@ -578,14 +578,17 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      {"advanced"});
   defaults_.setValidStrings("native_path_window", {"true", "false"});
   defaults_.setValue("run_mass_offset", "false",
-                     "Trial, without native: remove one systematic mass offset (m/z calibration) per run from the MS2 masses before the "
-                     "extension. Per spectrum, its highest-scoring target candidate gives an offset as with native_mass_offset (the "
+                     "Trial, without native: remove the systematic mass offset (m/z calibration) of a run before the extension. false "
+                     "(default): none. ms2: the MS2 masses only. both: the MS2 masses by the MS2 offset and the precursor masses by an MS1 "
+                     "offset measured on its own: the error of the precursor mass against the full-length candidate protein, with and "
+                     "without its initiator Met and N-terminal acetylation (within 30 ppm), over the run by the same densest-window rule "
+                     "(at least 8 precursors; else the precursor masses stay). The MS2 offset: per spectrum, its highest-scoring target candidate gives an offset as with native_mass_offset (the "
                      "densest 10 ppm of the errors of the masses on its unshifted residue sums; at least 8 masses per side, beyond a "
                      "flat spread, two sides agreeing); the run offset is the median of the densest 10 ppm of these spectrum offsets "
                      "(at least 8 spectra, beyond a flat spread), and every MS2 mass of the run is divided by 1 + offset x 10^-6. "
                      "No dense window: no correction. The precursor masses, the candidate scores and the raw spectra are not changed.",
                      {"advanced"});
-  defaults_.setValidStrings("run_mass_offset", {"true", "false"});
+  defaults_.setValidStrings("run_mass_offset", {"false", "ms2", "both"});
   defaults_.setValue("native_mass_offset", "false",
                      "Trial, with -native: remove a spectrum's systematic mass offset (m/z calibration) before the extension. false: the "
                      "masses are extended as deconvolved; an offset beyond the tolerance is then taken up by a small blind shift at each "
@@ -926,7 +929,8 @@ void FLASHTnTAlgorithm::updateMembers_()
   native_candidate_choice_ = native_ && param_.getValue("native_candidate_choice").toString() == "true";
   native_termini_shift_rule_ = param_.getValue("native_termini_shift_rule").toString() == "true";
   native_mass_offset_ = native_ && param_.getValue("native_mass_offset").toString() == "true";
-  run_mass_offset_ = ! native_ && param_.getValue("run_mass_offset").toString() == "true";
+  run_mass_offset_ = ! native_ && param_.getValue("run_mass_offset").toString() != "false";
+  run_mass_offset_ms1_ = run_mass_offset_ && param_.getValue("run_mass_offset").toString() == "both";
   native_raw_decision_ = native_ && ! native_candidate_choice_ && param_.getValue("native_raw_decision").toString() == "true";
   native_ladder_rule_ = param_.getValue("native_ladder_rule").toString() == "true";
   native_source_correction_ = param_.getValue("native_source_correction").toString() == "true";
@@ -4348,6 +4352,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       std::vector<double> offset_of(dspecs.size(), 0.0);
       std::vector<Size> masses_of(dspecs.size(), 0);
       std::vector<std::string> sides_of(dspecs.size()), protein_of_offset(dspecs.size());
+      // run_mass_offset both: the error (ppm) of the precursor mass against the candidate's masses that need nothing but the sequence
+      std::vector<double> precursor_error(dspecs.size(), std::numeric_limits<double>::quiet_NaN());
 #pragma omp parallel for schedule(dynamic)
       for (int d = 0; d < (int)dspecs.size(); d++)
       {
@@ -4375,6 +4381,26 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         masses.reserve(dspecs[d].size());
         for (const auto& pg : dspecs[d]) masses.push_back(pg.getMonoMass());
         std::sort(masses.begin(), masses.end());
+        // the precursor against the full-length protein and the protein without its initiator Met, each with and without N-terminal
+        // acetylation; the nearest of them within the window gives the error. Isotope-shifted precursor masses are not searched for (one
+        // isotope is within 30 ppm only above 33 kDa, where it adds to the flat part that the densest-window test discounts).
+        const double precursor_mass = dspecs[d].getPrecursorPeakGroup().getMonoMass();
+        if (run_mass_offset_ms1_ && precursor_mass > 0 && len > 1)
+        {
+          constexpr double water = 18.0105646863, acetyl = 42.0105646863;
+          double nearest = 2 * offset_window;
+          for (int first : {0, 1})
+          {
+            if (first == 1 && seq[0] != 'M') continue;
+            for (double mod : {0.0, acetyl})
+            {
+              const double t = prefix[len] - prefix[first] + water + mod;
+              const double e = (precursor_mass - t) / t;
+              if (std::abs(e) < std::abs(nearest)) nearest = e;
+            }
+          }
+          if (std::abs(nearest) <= offset_window) precursor_error[d] = nearest * 1e6;
+        }
         // the errors (ppm) of the masses on the residue sums from the anchor (a start for the N side, an end for the C side)
         auto errorsFrom = [&](int anchor, bool n_side, const std::vector<double>& ions, std::vector<double>& errors) {
           errors.clear();
@@ -4459,6 +4485,35 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
                         << StringUtils::number(quantile(0.25), 2) << ", " << StringUtils::number(quantile(0.5), 2) << ", " << StringUtils::number(quantile(0.75), 2)
                         << " ppm); " << (run_found ? "run offset " + StringUtils::number(run_offset, 2) + " ppm from " + std::to_string(in_window) + " spectra, applied to all MS2 masses"
                                                    : std::string("no run offset (no dense window)")) << std::endl;
+      }
+      // run_mass_offset both: the MS1 offset of the run, from the precursor errors by the same rule; the precursor masses are divided by
+      // 1 + offset x 10^-6 (the extension, the precursor-mass paths and the proteoform masses from MS1 take them from the spectrum)
+      if (run_mass_offset_ms1_ && ! native_rule)
+      {
+        std::vector<double> errors;
+        for (double e : precursor_error)
+          if (! std::isnan(e)) errors.push_back(e);
+        double ms1_offset = 0;
+        int in_window = 0;
+        const bool ms1_found = FLASHAnnotatorAlgorithm::densestErrorWindow(errors, offset_window * 1e6, ms1_offset, in_window, 10.0, (int)offset_min_masses);
+        std::sort(errors.begin(), errors.end());
+        auto quantile = [&](double q) { return errors.empty() ? 0.0 : errors[(Size)(q * (double)(errors.size() - 1))]; };
+        Size with_precursor = 0, moved = 0;
+        for (auto& dspec : dspecs)
+        {
+          if (dspec.getPrecursorPeakGroup().getMonoMass() <= 0) continue;
+          with_precursor++;
+          if (! ms1_found) continue;
+          PeakGroup precursor = dspec.getPrecursorPeakGroup();
+          precursor.setMonoisotopicMass(precursor.getMonoMass() / (1.0 + ms1_offset * 1e-6));
+          dspec.setPrecursorPeakGroup(precursor);
+          moved++;
+        }
+        OPENMS_LOG_INFO << "Run mass offset, MS1: " << errors.size() << " of " << with_precursor << " precursor masses within 30 ppm of an unmodified form of their candidate (quartiles "
+                        << StringUtils::number(quantile(0.25), 2) << ", " << StringUtils::number(quantile(0.5), 2) << ", " << StringUtils::number(quantile(0.75), 2) << " ppm); "
+                        << (ms1_found ? "MS1 offset " + StringUtils::number(ms1_offset, 2) + " ppm from " + std::to_string(in_window) + " precursors, applied to " + std::to_string(moved) + " precursor masses"
+                                      : std::string("no MS1 offset (fewer than 8 precursors in a dense window): the precursor masses are not changed"))
+                        << (run_found ? "; MS2 offset " + StringUtils::number(run_offset, 2) + " ppm" : std::string("")) << std::endl;
       }
       for (Size d = 0; d < dspecs.size(); d++)
       {

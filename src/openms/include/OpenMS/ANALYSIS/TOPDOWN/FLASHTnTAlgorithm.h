@@ -250,6 +250,7 @@ private:
   double raw_path_weight_ = 8.0;  ///< raw:path_weight (the choice among path alternatives)
   bool extension_loglr_ = false; ///< ex:extension_score loglr: extension score in log10 units, added to the raw score without a weight
   bool run_mass_offset_ = false; ///< run_mass_offset (default mode): one MS2 mass offset per run
+  bool run_mass_offset_ms1_ = false; ///< run_mass_offset both: the precursor masses by an MS1 offset of the run
   bool native_mass_offset_ = false; ///< native_mass_offset: the spectrum's mass offset is removed before the extension
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
