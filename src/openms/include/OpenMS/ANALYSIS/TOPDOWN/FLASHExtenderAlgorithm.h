@@ -296,6 +296,7 @@ private:
     double cur_mass_slack_ = 0;
     /// per series, the cleavage weight of a matched mass at each protein index of the current mode (index k: the bond after k residues)
     std::vector<int> cur_bond_weight_[2];
+    std::vector<int> cur_var_penalty_; ///< extension_score loglr: the penalty of each variable modification on this protein
     /// the fixed modifications of the hit's entry (setFixedModifications; nullptr: none), and their kinds per residue (bits 1 side chain,
     /// 2 N-terminal, 4 C-terminal) in the orientation of cur_oriented_seq_ (empty: none)
     const std::vector<std::pair<int, double>>* fixed_ = nullptr;
@@ -567,6 +568,13 @@ private:
   /// log2(cleavage rate / mean) of a bond by the residue before and after it, per series (0 b/y, 1 c/z), indexed by residue - 'A'
   double cleavage_before_[2][26] = {}, cleavage_after_[2][26] = {};
   double cleavage_weight_ = 0;
+  /// extension_score loglr (trial): matched masses, the cleavage term and the penalties as log10 likelihood ratios, in units of
+  /// 1 / loglr_points_ log10 (the path scores stay integers; the DAG packs them)
+  bool loglr_ = false;
+  static constexpr int loglr_points_ = 3;
+  static constexpr double loglr_residue_mass_ = 111.05; ///< mean residue mass (the density of the residue sums of a protein, L / M)
+  int truncationPenalty_(Size length) const;
+  int blindPenalty_(Size length, double tol, bool unimod) const;
   /// fill the built-in cleavage tables, or read cleavage_table (series<TAB>before|after<TAB>residue<TAB>log2 ratio)
   void loadCleavageTables_();
   std::vector<double> suffix_shifts_;

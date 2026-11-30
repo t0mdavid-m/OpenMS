@@ -99,6 +99,7 @@ constexpr double raw_score_weight = (double)FLASHTaggerAlgorithm::max_node_score
 // path score, the penalty of one blind modification
 constexpr int native_path_alternatives = 2;
 constexpr int path_alternative_margin = 19;
+constexpr double extension_loglr_points = 3.0; // FLASHExtenderAlgorithm::loglr_points_: the units of the extension score with ex:extension_score loglr
 // native_raw_decision: raw scores closer than this are equal (a factor of ten in chance)
 constexpr double native_raw_tie = 1.0;
 // native: a candidate is characterized when its score (-log10 of the chance probability of its matches) exceeds that of the best decoy
@@ -825,6 +826,7 @@ void FLASHTnTAlgorithm::updateMembers_()
     annotator_param_.setValue("calibration_estimate", estimate != "auto" ? estimate : (param_.getValue("native").toString() == "true" ? "window" : "median"));
   }
   raw_score_weight_ = param_.getValue("raw:score_weight");
+  extension_loglr_ = param_.getValue("ex:extension_score").toString() == "loglr";
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";
@@ -6136,7 +6138,9 @@ std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer
       }
       return raw;
     }
-    return raw_score_weight_ * std::max(0.0, results[0].score);
+    // with the extension score in log10 units (ex:extension_score loglr), the extension counts thirds of a unit and the raw score is added
+    // without a weight
+    return (extension_loglr_ ? extension_loglr_points : raw_score_weight_) * std::max(0.0, results[0].score);
   };
 }
 
@@ -6182,6 +6186,7 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
     auto& hit = hits[i];
     const auto& res = results[i];
     annotated += res.annotated ? 1 : 0;
+    if (extension_loglr_) hit.setScore(hit.getScore() / extension_loglr_points); // log10 units from here on
     hit.setMetaValue(tntKey("ExtensionScore"), hit.getScore());
     hit.setMetaValue(tntKey("RawScore"), res.score);
     hit.setMetaValue(tntKey("RawMatchedFragments"), res.matched_fragments);
@@ -6208,7 +6213,7 @@ void FLASHTnTAlgorithm::annotateOnRawSpectra_(std::vector<ProteinHit>& hits) con
     // native_raw_decision: the PrSMs are ordered by the raw score (below)
     if (native_raw_decision_) hit.setScore(raw);
     else
-      hit.setScore(hit.getScore() + raw_score_weight_ * raw);
+      hit.setScore(hit.getScore() + (extension_loglr_ ? 1.0 : raw_score_weight_) * raw);
   }
   if (native_raw_decision_)
   {

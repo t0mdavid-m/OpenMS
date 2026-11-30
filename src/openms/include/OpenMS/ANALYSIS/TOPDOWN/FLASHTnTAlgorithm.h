@@ -245,6 +245,7 @@ private:
   bool native_candidate_choice_ = false;
   bool native_termini_shift_rule_ = false;
   double raw_score_weight_ = 8.0; ///< raw:score_weight
+  bool extension_loglr_ = false; ///< ex:extension_score loglr: extension score in log10 units, added to the raw score without a weight
   bool native_mass_offset_ = false; ///< native_mass_offset: the spectrum's mass offset is removed before the extension
   /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
   bool unified_candidate_score_ = false;
