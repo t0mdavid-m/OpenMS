@@ -640,6 +640,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setMinFloat("raw:tol", 0.0);
   defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
+  defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
+  defaults_.setValidStrings("raw:calibrate", {"true", "false"});
   defaults_.setValue("scoring_model", "none",
                      "Learned PrSM scoring (needs -in_raw): a model whose linear choice score picks each spectrum's PrSM among its candidates and "
                      "whose gradient-boosted trees give the chosen PrSM's confidence, which replaces its score in the FDR (the combined score is kept "
@@ -787,6 +789,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_ = FLASHAnnotatorAlgorithm().getDefaults();
   annotator_param_.setValue("tol", param_.getValue("raw:tol"));
   annotator_param_.setValue("calibration_ions", param_.getValue("raw:calibration_ions"));
+  annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
   protein_top_two_ = param_.getValue("protein_ranking").toString() == "top_two_prsms";
@@ -4690,14 +4693,16 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       // run_margin. Without raw spectra only the open termini are tested.
       const double ladder_min = native_margin + run_margin;
       std::vector<Size> ladder_hits;
+      std::vector<bool> ladder_under_rule;
       for (Size i = 0; i < proteoform_hits_.size(); i++)
       {
         const auto& h = proteoform_hits_[i];
         if (! h.metaValueExists(mi_sliding) || ! h.metaValueExists(mi_native_margin)) continue;
         if ((double)h.getMetaValue(tntKey("Mass"), -1.0) > 0) continue;
-        if ((double)h.getMetaValue(mi_native_margin) >= ladder_min) continue;
-        if (! native_ladder_rule_) continue; // the rule is off (native_ladder_rule false)
+        const bool under_rule = (double)h.getMetaValue(mi_native_margin) < ladder_min && native_ladder_rule_; // native_ladder_rule false: off
+        if (! under_rule && ! native_margin_report_) continue; // native_margin_report: every such ladder is tested and logged (NativeLadder)
         ladder_hits.push_back(i);
+        ladder_under_rule.push_back(under_rule);
       }
       std::vector<std::array<int, 2>> at_chance;
       if (! ladder_hits.empty() && raw_loader_)
@@ -4724,7 +4729,15 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         if (open_c) why += " open C-terminus";
         if (! open_n && at_chance[j][0] == 1) why += " N side at chance";
         if (! open_c && at_chance[j][1] == 1) why += " C side at chance";
-        const bool drop_it = ! why.empty();
+        if (native_margin_report_)
+        {
+          OPENMS_LOG_INFO << "NativeLadder\t" << (int)h.getMetaValue(tntKey("Scan")) << '\t' << h.getAccession() << '\t'
+                          << (int)h.getMetaValue(tntKey("StartPosition")) << '\t' << (int)h.getMetaValue(tntKey("EndPosition")) << '\t'
+                          << StringUtils::number((double)h.getMetaValue(mi_native_margin), 3) << '\t' << StringUtils::number(ladder_min, 3) << '\t'
+                          << (why.empty() ? " both termini determined" : why) << '\t' << (! why.empty() && ladder_under_rule[j] ? "removed" : "kept")
+                          << std::endl;
+        }
+        const bool drop_it = ! why.empty() && ladder_under_rule[j];
         if (! drop_it) continue;
         OPENMS_LOG_INFO << "Native ladder rule: scan " << (int)h.getMetaValue(tntKey("Scan")) << " " << h.getAccession() << " "
                         << (int)h.getMetaValue(tntKey("StartPosition")) << "-" << (int)h.getMetaValue(tntKey("EndPosition")) << " margin "
@@ -4740,7 +4753,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         wl++;
       }
       proteoform_hits_.resize(wl);
-      OPENMS_LOG_INFO << "Native: " << ladder_hits.size() << " sliding-ladder PrSMs without a proteoform mass below a margin of "
+      OPENMS_LOG_INFO << "Native: " << std::count(ladder_under_rule.begin(), ladder_under_rule.end(), true)
+                      << " sliding-ladder PrSMs without a proteoform mass below a margin of "
                       << StringUtils::number(ladder_min, 2) << ", " << ladder_dropped << " removed for an undetermined terminus" << std::endl;
     }
     // Target round (setTargetProteins, native mode): a protein known to be in the sample is characterized in every spectrum in which the
