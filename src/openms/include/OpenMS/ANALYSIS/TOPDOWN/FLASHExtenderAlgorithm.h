@@ -579,6 +579,7 @@ private:
   double cleavage_weight_ = 0;
   /// extension_score loglr (trial): matched masses, the cleavage term and the penalties as log10 likelihood ratios, in units of
   /// 1 / loglr_points_ log10 (the path scores stay integers; the DAG packs them)
+  bool blind_penalty_growth_ = false; ///< blind_penalty_growth 1: the k-th blind shift of a path costs k times the penalty
   bool loglr_ = false;
   static constexpr int loglr_points_ = 3;
   static constexpr double loglr_residue_mass_ = 111.05; ///< mean residue mass (the density of the residue sums of a protein, L / M)

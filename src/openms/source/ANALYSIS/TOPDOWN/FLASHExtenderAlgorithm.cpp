@@ -98,6 +98,14 @@ namespace OpenMS
                        "w_after)) to the path score (at most +-4), where w is log2(cleavage rate / mean) of the residues before and after the bond "
                        "for its series (b/y or c/z). 0 switches it off.");
     defaults_.setMinFloat("cleavage_weight", 0.0);
+    defaults_.setValue("blind_penalty_growth", 0,
+                       "Trial: 0 (default): every blind mass shift of a path costs the same penalty (19; 28 if it is no Unimod mass). "
+                       "1: the k-th blind shift of a path costs k times that penalty (19 or 28, then 38 or 56, then 57 or 84), so that "
+                       "each further shift needs more matched masses than the one before. Variable modifications and truncations are "
+                       "not changed.");
+    defaults_.setMinInt("blind_penalty_growth", 0);
+    defaults_.setMaxInt("blind_penalty_growth", 1);
+    defaults_.addTag("blind_penalty_growth", "advanced");
     defaults_.setValue("extension_score", "points",
                        "The unit of the extension score (trial). points: a matched mass adds round(8 x Qscore) (+1 per further ion type at "
                        "the bond), the cleavage propensity adds round(cleavage_weight x log2 ratio) within +-4, a terminal truncation "
@@ -135,6 +143,7 @@ namespace OpenMS
     loadVariableModifications_();
     cleavage_weight_ = param_.getValue("cleavage_weight");
     loglr_ = param_.getValue("extension_score").toString() == "loglr";
+    blind_penalty_growth_ = (int)param_.getValue("blind_penalty_growth") > 0;
     loadCleavageTables_();
 
     // the candidate blind modifications: those of ModificationsDB within max_mod_mass_, built once per process for a max_mod_mass_ and
@@ -2922,7 +2931,9 @@ namespace OpenMS
             if (abs_delta_delta > max_mod_mass_ + t_margin) continue; // variable combinations may reach further; blind shifts may not
             if (diagonal_counter > 0) continue;
             // below min_path_score_ already with the base penalty: dropped below whatever the precursor correction and the lookup give
-            if (next_score - std::min(blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, true), blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, false)) < min_path_score_) continue;
+            // blind_penalty_growth: the k-th blind shift of the path (num_blind_mod, counted above) costs k times the penalty
+            const int blind_factor = blind_penalty_growth_ ? num_blind_mod : 1;
+            if (next_score - blind_factor * std::min(blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, true), blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, false)) < min_path_score_) continue;
 
             next_cumulative_mod_mass = t_delta_mass + truncation_mass;
 
@@ -2942,7 +2953,7 @@ namespace OpenMS
               if (std::abs(t_delta_mass - next_cumulative_mod_mass + truncation_mass) > t_margin) continue;
             }
 
-            next_score -= blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, blindModNear_(delta_delta, t_margin));
+            next_score -= blind_factor * blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, blindModNear_(delta_delta, t_margin));
           }
         }
 
