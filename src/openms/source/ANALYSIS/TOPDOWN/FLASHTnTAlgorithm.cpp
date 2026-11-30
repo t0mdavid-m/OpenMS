@@ -92,7 +92,9 @@ constexpr double fdr_p_floor = 1e-300;
 // raw-spectrum scoring: a PrSM is ranked for the FDR by its extension score plus this weight times its raw score (-log10 of the chance
 // of its matched fragment envelopes). Eclip_1480 at 1%: 4846 PrSMs by the extension score, 5189 by the raw score alone, 5241 at 4 x raw,
 // 5247 at 8, 5240 at 16, 5012 at 1
-constexpr double raw_score_weight = 8.0;
+// The weight is the maximal score of a matched mass (FLASHTaggerAlgorithm::max_node_score, 8): one unit of the raw score (matches ten
+// times less likely by chance) counts as one matched mass of the highest quality. A design value, like the penalties of the extension.
+constexpr double raw_score_weight = (double)FLASHTaggerAlgorithm::max_node_score;
 // path alternatives (with native, 2 per candidate protein and extension mode): the next-ranked paths within this margin of the mode's best
 // path score, the penalty of one blind modification
 constexpr int native_path_alternatives = 2;
