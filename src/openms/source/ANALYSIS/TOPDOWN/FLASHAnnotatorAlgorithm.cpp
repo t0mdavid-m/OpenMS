@@ -107,17 +107,18 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "(computed per PrSM, from its b/y fragments).");
   defaults_.setValidStrings("calibrate", {"true", "false"});
 
-  defaults_.setValue("calibration_ions", "by",
-                     "Ion types whose fragment envelopes the calibration is fitted to. "
-                     "by: the b and y fragments when b or y is among the ion types (every ion type otherwise); with c and z forms plus y, as for "
-                     "electron-based fragmentation, that is the y fragments alone, often fewer than a fit needs or matched by chance. "
-                     "all: every annotated ion type, i.e. the ion types of the spectrum's fragmentation. The pass (calibration_tol) and the "
-                     "minimum of 5 envelopes are the same; with b and y as the only ion types both choices are the same.");
+  defaults_.setValue("calibration_ions", "all",
+                     "Ion types whose fragment envelopes the calibration is estimated from. "
+                     "all (default): every annotated ion type, i.e. the ion types of the spectrum's fragmentation. "
+                     "by (the default before): the b and y fragments when b or y is among the ion types (every ion type otherwise); with c "
+                     "and z forms plus y, as for electron-based fragmentation, that is the y fragments alone, often fewer than an "
+                     "estimate needs or matched by chance. The rule of calibration_estimate is the same for both; with b and y as the "
+                     "only ion types, or with neither among them, both choices are the same.");
   defaults_.setValidStrings("calibration_ions", {"by", "all"});
-  defaults_.setValue("calibration_estimate", "median",
-                     "How the calibration is read from the errors of the envelopes matched at calibration_tol (trial). median: the median "
-                     "of all of them; chance matches, which are spread over the whole window, pull it towards 0, so an offset near or "
-                     "beyond 'tol' is not found. densest: the median of the densest 10 ppm of the errors, taken only when that window "
+  defaults_.setValue("calibration_estimate", "window",
+                     "How the m/z calibration of a PrSM is estimated. window (default): described last. median: the median of the errors "
+                     "of all envelopes matched at calibration_tol (the default before); chance matches, which are spread over the whole "
+                     "window, pull it towards 0, so an offset near or beyond 'tol' is not found. densest: the median of the densest 10 ppm of the errors, taken only when that window "
                      "holds at least 5 envelopes and more than a flat spread explains (Poisson, P below 0.001); otherwise no correction. "
                      "best: the PrSM is annotated with each estimate and the annotation with more matched fragments beyond those of its "
                      "decoy shifts is kept (the median one if equal; targets and decoys alike; twice the time). "

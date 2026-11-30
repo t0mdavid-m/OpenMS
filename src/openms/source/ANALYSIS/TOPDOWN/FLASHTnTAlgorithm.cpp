@@ -705,9 +705,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "the raw score alone chooses the path while the PrSMs are ranked as raw:score_weight says.",
                      {"advanced"});
   defaults_.setValue("raw:calibration_estimate", "auto",
-                     "The calibration estimate of the raw-spectrum annotation. auto (default): window with native, median otherwise "
-                     "(with native a chance candidate must not be calibrated onto its few matches, and offsets near the tolerance occur; "
-                     "the lysate default waits for its own check). The others as in FLASHAnnotator: " + aparam.getDescription("calibration_estimate"),
+                     "The calibration estimate of the raw-spectrum annotation. auto (default): that of FLASHAnnotator (window), with and "
+                     "without native. The others as in FLASHAnnotator: " + aparam.getDescription("calibration_estimate"),
                      {"advanced"});
   defaults_.setValidStrings("raw:calibration_estimate", {"auto", "median", "densest", "best", "window"});
   defaults_.setValue("raw:calibrate", aparam.getValue("calibrate"), aparam.getDescription("calibrate"), {"advanced"});
@@ -862,7 +861,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   annotator_param_.setValue("calibrate", param_.getValue("raw:calibrate"));
   {
     const std::string estimate = param_.getValue("raw:calibration_estimate").toString();
-    annotator_param_.setValue("calibration_estimate", estimate != "auto" ? estimate : (param_.getValue("native").toString() == "true" ? "window" : "median"));
+    if (estimate != "auto") annotator_param_.setValue("calibration_estimate", estimate); // auto: FLASHAnnotator's default (window)
   }
   raw_score_weight_ = param_.getValue("raw:score_weight");
   raw_path_weight_ = (double)param_.getValue("raw:path_weight") < 0 ? raw_score_weight_ : (double)param_.getValue("raw:path_weight");
