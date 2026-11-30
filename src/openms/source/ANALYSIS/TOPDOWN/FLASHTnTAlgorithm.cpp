@@ -560,6 +560,11 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "mode and number of blind shifts (the next-ranked distinct paths; default 2).",
                      {"advanced"});
   defaults_.setMinInt("native_path_alternatives", 0);
+  defaults_.setValue("path_alternatives", 0,
+                     "Trial, without native: path alternatives as with native (native_path_alternatives; native_path_pool and "
+                     "native_path_window apply too). 0 (default): none, the extension keeps one path per mode. Needs the raw spectra.",
+                     {"advanced"});
+  defaults_.setMinInt("path_alternatives", 0);
   defaults_.setValue("native_path_pool", 0,
                      "Trial, with native: 0 (default): every path alternative competes with the candidate's first path. n > 0: only the n "
                      "distinct alternatives (termini, shifts within 0.05 Da) of the highest extension score, pooled over the extension "
@@ -682,6 +687,11 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(8): one unit of the raw score counts as one matched mass of the highest quality. 1: the plain sum.",
                      {"advanced"});
   defaults_.setMinFloat("raw:score_weight", 0.0);
+  defaults_.setValue("raw:path_weight", -1.0,
+                     "Trial: the weight of the raw score in the choice among the path alternatives of a candidate protein. Negative "
+                     "(default): raw:score_weight, i.e. one score for the choice and for the ranking of the PrSMs. A very large value: "
+                     "the raw score alone chooses the path while the PrSMs are ranked as raw:score_weight says.",
+                     {"advanced"});
   defaults_.setValue("raw:calibration_estimate", "auto",
                      "The calibration estimate of the raw-spectrum annotation. auto (default): window with native, median otherwise "
                      "(with native a chance candidate must not be calibrated onto its few matches, and offsets near the tolerance occur; "
@@ -843,6 +853,7 @@ void FLASHTnTAlgorithm::updateMembers_()
     annotator_param_.setValue("calibration_estimate", estimate != "auto" ? estimate : (param_.getValue("native").toString() == "true" ? "window" : "median"));
   }
   raw_score_weight_ = param_.getValue("raw:score_weight");
+  raw_path_weight_ = (double)param_.getValue("raw:path_weight") < 0 ? raw_score_weight_ : (double)param_.getValue("raw:path_weight");
   extension_loglr_ = param_.getValue("ex:extension_score").toString() == "loglr";
   annotator_param_.setValue("ion_type", param_.getValue("ion_type"));
   gapped_mode_ = param_.getValue("gapped_tags").toString();
@@ -913,7 +924,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   // mode's best are scored on the raw spectrum too, and the PrSM is the one of the best extension + raw score. Otherwise the extension
   // keeps one path per mode, chosen among equal scores by the smaller modification mass without looking at the raw spectrum (a native
   // OMPF spectrum: 205-362 instead of 1-362 at the same score, with the weaker raw evidence).
-  path_alternatives_ = native_ ? (int)param_.getValue("native_path_alternatives") : 0;
+  path_alternatives_ = native_ ? (int)param_.getValue("native_path_alternatives") : (int)param_.getValue("path_alternatives");
   native_path_pool_ = param_.getValue("native_path_pool");
   native_path_window_ = param_.getValue("native_path_window").toString() == "true";
   max_node_cntr_ = 400;
@@ -6160,7 +6171,7 @@ std::function<double(const ProteinHit&)> FLASHTnTAlgorithm::alternativeRawScorer
     }
     // with the extension score in log10 units (ex:extension_score loglr), the extension counts thirds of a unit and the raw score is added
     // without a weight
-    return (extension_loglr_ ? extension_loglr_points : raw_score_weight_) * std::max(0.0, results[0].score);
+    return (extension_loglr_ ? extension_loglr_points : raw_path_weight_) * std::max(0.0, results[0].score);
   };
 }
 
