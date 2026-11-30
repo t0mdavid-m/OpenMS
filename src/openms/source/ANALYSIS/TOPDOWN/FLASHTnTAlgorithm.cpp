@@ -393,7 +393,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
 
   defaults_.setValue("max_var_mod_count", 3, "Maximum number of variable modifications per proteoform.");
   defaults_.setValue("max_blind_mod_count", 1,
-                     "Maximum number of blind modifications per proteoform. With 2, two blind shifts fit the precursor mass of many chance "
+                     "Maximum number of blind modifications per proteoform. Each further one costs one more penalty than the one before (the "
+                     "k-th blind shift of a proteoform costs k times the penalty of a blind mass shift). Before that rule, with 2, two blind shifts fit the precursor mass of many chance "
                      "candidates: the best decoys of the class \"undetermined, both termini\" scored above all but about 50 of its targets, and "
                      "the class passed nothing at 1%. With 1 (TopPIC's default of one unexpected modification), Eclip_1480 at 10 ppm: 1609 "
                      "proteoforms (1448 determined, 161 undetermined with both termini) instead of 1505, 306 proteins instead of 278, B. theta "

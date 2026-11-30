@@ -78,7 +78,10 @@ namespace OpenMS
   {
     defaults_.setValue("fixed_mod", std::vector<std::string> {""}, "Specifies the fixed modifications.");
 
-    defaults_.setValue("max_blind_mod_count", 2, "Maximum number of blind modifications per proteoform.");
+    defaults_.setValue("max_blind_mod_count", 2, "Maximum number of blind modifications per proteoform. Each further blind modification "
+                       "costs one more penalty than the one before: the k-th of a proteoform costs k times the penalty of a blind mass "
+                       "shift, so every further shift needs more matched masses. The shifts are numbered from the N-terminus when an "
+                       "N-terminal and a C-terminal path are paired (no precursor mass), along the path otherwise.");
     defaults_.setValue("max_mod_mass", 500.0, "Maximum absolute mass of blind modifications.");
 
     defaults_.setValue("var_mod", std::vector<std::string> {}, "Variable modifications, by name as in Unimod/PSI-MOD (e.g. 'Oxidation (M)', "
@@ -98,19 +101,10 @@ namespace OpenMS
                        "w_after)) to the path score (at most +-4), where w is log2(cleavage rate / mean) of the residues before and after the bond "
                        "for its series (b/y or c/z). 0 switches it off.");
     defaults_.setMinFloat("cleavage_weight", 0.0);
-    defaults_.setValue("blind_penalty_growth", 0,
-                       "Trial: 0 (default): every blind mass shift of a path costs the same penalty (19; 28 if it is no Unimod mass). "
-                       "1: the k-th blind shift of a proteoform costs k times that penalty (19 or 28, then 38 or 56, then 57 or 84), so that "
-                       "each further shift needs more matched masses than the one before. Shifts are numbered along the path; when an "
-                       "N-terminal and a C-terminal path are paired (no precursor mass), the shifts of the C-terminal path are numbered "
-                       "after those of the N-terminal path. Variable modifications and truncations are not changed.");
-    defaults_.setMinInt("blind_penalty_growth", 0);
-    defaults_.setMaxInt("blind_penalty_growth", 1);
-    defaults_.addTag("blind_penalty_growth", "advanced");
     defaults_.setValue("extension_score", "points",
                        "The unit of the extension score (trial). points: a matched mass adds round(8 x Qscore) (+1 per further ion type at "
                        "the bond), the cleavage propensity adds round(cleavage_weight x log2 ratio) within +-4, a terminal truncation "
-                       "costs 19, a blind mass shift 19 (28 if it is no Unimod mass), a variable modification 2. loglr: log10 likelihood "
+                       "costs 19, a blind mass shift 19 (28 if it is no Unimod mass) times its number in the proteoform, a variable modification 2. loglr: log10 likelihood "
                        "ratios, kept in thirds of a log10 unit. A matched mass of Qscore Q and tolerance half-width w adds "
                        "log10((Q + (1 - Q) p) / p), p = min(1, 2 w T / 111.05) (T: the ion types of its side; 111.05 Da: the mean residue "
                        "mass, i.e. the density of a protein's residue sums); every ion type at a bond adds its own. The cleavage "
@@ -144,7 +138,6 @@ namespace OpenMS
     loadVariableModifications_();
     cleavage_weight_ = param_.getValue("cleavage_weight");
     loglr_ = param_.getValue("extension_score").toString() == "loglr";
-    blind_penalty_growth_ = (int)param_.getValue("blind_penalty_growth") > 0;
     loadCleavageTables_();
 
     // the candidate blind modifications: those of ModificationsDB within max_mod_mass_, built once per process for a max_mod_mass_ and
@@ -1521,7 +1514,7 @@ namespace OpenMS
         std::map<int, std::vector<Size>> best_path_map;               // mode, best paths
 
         std::vector<int> used_mode;
-        int pair_growth_deduction = 0; // blind_penalty_growth: what a prefix and suffix path pair owes beyond the paths' own penalties
+        int pair_growth_deduction = 0; // what a prefix and suffix path pair owes beyond the paths' own penalties
 
         if (! hit.metaValueExists(mi_tag_indices)) continue;
         // the fixed modifications of the hit's database entry
@@ -1671,7 +1664,7 @@ namespace OpenMS
             const auto paths_c = all_path_map.find(0);
             const auto paths_n = all_path_map.find(1);
             pair_growth_deduction = 0;
-            // blind_penalty_growth: the sum of the base penalties of a path's blind shifts (each as the DAG edge charged it, before the
+            // the sum of the base penalties of a path's blind shifts (each as the DAG edge charged it, before the
             // factor of its number in the path)
             auto blind_penalty_sum = [&](int m, const std::vector<Size>& path) {
               int sum = 0;
@@ -1750,11 +1743,11 @@ namespace OpenMS
                 {
                   if (nscores.find(mn) == nscores.end()) continue;
                   int sum_score = nscores[mn] + cscores[mc];
-                  // blind_penalty_growth: the shifts of a pair are numbered over the whole proteoform from the N-terminus, as one path
+                  // the shifts of a pair are numbered over the whole proteoform from the N-terminus, as one path
                   // to the precursor mass numbers them: the suffix path's shifts come after the mn of the prefix path, so each of them
                   // costs mn times its penalty more than the suffix path charged on its own
                   int deduction = 0;
-                  if (blind_penalty_growth_ && mn > 0 && mc > 0) deduction = mn * blind_penalty_sum(0, cpath);
+                  if (mn > 0 && mc > 0) deduction = mn * blind_penalty_sum(0, cpath);
                   sum_score -= deduction;
                   if (max_score >= sum_score) continue;
                   max_score = sum_score;
@@ -2038,7 +2031,7 @@ namespace OpenMS
             }
           }
 
-          // blind_penalty_growth: the score of a prefix and suffix path pair carries what the pair owed when it was chosen
+          // the score of a prefix and suffix path pair carries what the pair owed when it was chosen
           if (hi.mode_ == 1 && pair_growth_deduction > 0 && std::find(used_mode.begin(), used_mode.end(), 0) != used_mode.end()
               && std::find(used_mode.begin(), used_mode.end(), 1) != used_mode.end())
             total_score -= pair_growth_deduction;
@@ -2974,8 +2967,8 @@ namespace OpenMS
             if (abs_delta_delta > max_mod_mass_ + t_margin) continue; // variable combinations may reach further; blind shifts may not
             if (diagonal_counter > 0) continue;
             // below min_path_score_ already with the base penalty: dropped below whatever the precursor correction and the lookup give
-            // blind_penalty_growth: the k-th blind shift of the path (num_blind_mod, counted above) costs k times the penalty
-            const int blind_factor = blind_penalty_growth_ ? num_blind_mod : 1;
+            // the k-th blind shift of the path (num_blind_mod, counted above) costs k times the penalty
+            const int blind_factor = num_blind_mod;
             if (next_score - blind_factor * std::min(blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, true), blindPenalty_(hi.cur_oriented_seq_.size(), t_margin, false)) < min_path_score_) continue;
 
             next_cumulative_mod_mass = t_delta_mass + truncation_mass;
