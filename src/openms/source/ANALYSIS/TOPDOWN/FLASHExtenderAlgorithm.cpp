@@ -100,9 +100,10 @@ namespace OpenMS
     defaults_.setMinFloat("cleavage_weight", 0.0);
     defaults_.setValue("blind_penalty_growth", 0,
                        "Trial: 0 (default): every blind mass shift of a path costs the same penalty (19; 28 if it is no Unimod mass). "
-                       "1: the k-th blind shift of a path costs k times that penalty (19 or 28, then 38 or 56, then 57 or 84), so that "
-                       "each further shift needs more matched masses than the one before. Variable modifications and truncations are "
-                       "not changed.");
+                       "1: the k-th blind shift of a proteoform costs k times that penalty (19 or 28, then 38 or 56, then 57 or 84), so that "
+                       "each further shift needs more matched masses than the one before. Shifts are numbered along the path; when an "
+                       "N-terminal and a C-terminal path are paired (no precursor mass), the shifts of the C-terminal path are numbered "
+                       "after those of the N-terminal path. Variable modifications and truncations are not changed.");
     defaults_.setMinInt("blind_penalty_growth", 0);
     defaults_.setMaxInt("blind_penalty_growth", 1);
     defaults_.addTag("blind_penalty_growth", "advanced");
@@ -1520,6 +1521,7 @@ namespace OpenMS
         std::map<int, std::vector<Size>> best_path_map;               // mode, best paths
 
         std::vector<int> used_mode;
+        int pair_growth_deduction = 0; // blind_penalty_growth: what a prefix and suffix path pair owes beyond the paths' own penalties
 
         if (! hit.metaValueExists(mi_tag_indices)) continue;
         // the fixed modifications of the hit's database entry
@@ -1668,6 +1670,35 @@ namespace OpenMS
           {
             const auto paths_c = all_path_map.find(0);
             const auto paths_n = all_path_map.find(1);
+            pair_growth_deduction = 0;
+            // blind_penalty_growth: the sum of the base penalties of a path's blind shifts (each as the DAG edge charged it, before the
+            // factor of its number in the path)
+            auto blind_penalty_sum = [&](int m, const std::vector<Size>& path) {
+              int sum = 0;
+              const auto& t_pro_masses = hi.pro_mass_map_[m];
+              const auto& t_node_spec = hi.node_spec_map_[m];
+              const auto& t_tol_spec = hi.tol_spec_map_[m];
+              double prev_shift = 0;
+              int prev_blind = 0, prev_count = 0;
+              for (auto iter = path.rbegin(); iter != path.rend(); iter++)
+              {
+                const int pro_index = getProIndex_(*iter, t_pro_masses.size());
+                const int node_index = getNodeIndex_(*iter, t_pro_masses.size());
+                const double shift = t_node_spec[node_index].getMZ() - t_pro_masses[pro_index];
+                const int blind = getBlindModNumber_(*iter);
+                const int count = blind + getVarModNumber_(*iter);
+                if (node_index == 0 && count == 0) prev_shift = shift;
+                if (blind != prev_blind)
+                {
+                  const double tol = t_tol_spec[node_index].getIntensity();
+                  sum += (blind - prev_blind) * blindPenalty_(hi.cur_oriented_seq_.size(), tol, blindModNear_(shift - prev_shift, tol));
+                }
+                if (count > 0 && count != prev_count) prev_shift = shift;
+                prev_blind = blind;
+                prev_count = count;
+              }
+              return sum;
+            };
 
             std::map<int, int> nscores, cscores; // mod and score
 
@@ -1719,8 +1750,15 @@ namespace OpenMS
                 {
                   if (nscores.find(mn) == nscores.end()) continue;
                   int sum_score = nscores[mn] + cscores[mc];
+                  // blind_penalty_growth: the shifts of a pair are numbered over the whole proteoform from the N-terminus, as one path
+                  // to the precursor mass numbers them: the suffix path's shifts come after the mn of the prefix path, so each of them
+                  // costs mn times its penalty more than the suffix path charged on its own
+                  int deduction = 0;
+                  if (blind_penalty_growth_ && mn > 0 && mc > 0) deduction = mn * blind_penalty_sum(0, cpath);
+                  sum_score -= deduction;
                   if (max_score >= sum_score) continue;
                   max_score = sum_score;
+                  pair_growth_deduction = deduction;
                   best_path_map[0] = cpath;
                   best_path_map[1] = paths_n->second[mn];
                 }
@@ -1999,6 +2037,11 @@ namespace OpenMS
               used_mode.push_back(m);
             }
           }
+
+          // blind_penalty_growth: the score of a prefix and suffix path pair carries what the pair owed when it was chosen
+          if (hi.mode_ == 1 && pair_growth_deduction > 0 && std::find(used_mode.begin(), used_mode.end(), 0) != used_mode.end()
+              && std::find(used_mode.begin(), used_mode.end(), 1) != used_mode.end())
+            total_score -= pair_growth_deduction;
 
           // A mass inferred from fragments is the sum of one C- and one N-terminal fragment mass; nothing checks that both come from one
           // precursor. It is kept only with evidence in the data: the MS1 precursor mass confirms it, or the spectrum's complementary
