@@ -696,8 +696,13 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setMaxInt("chimeric_rounds", max_chimeric_rounds);
   // raw-spectrum annotation (FLASHAnnotator's defaults, terminal fragments only): only its tolerance is a parameter
   const auto aparam = FLASHAnnotatorAlgorithm().getDefaults();
-  defaults_.setValue("raw:tol", aparam.getValue("tol"), aparam.getDescription("tol"));
-  defaults_.setMinFloat("raw:tol", 0.0);
+  defaults_.setValue("raw:tol", -1.0,
+                     "Tolerance (ppm) for matching isotope peaks to observed peaks on the raw spectrum, after calibration. -1 (default): the "
+                     "fragment mass tolerance of the search, which is the MS2 tolerance of the deconvolved input (FLASHDeconv -SD:tol, "
+                     "carried with every deconvolved spectrum), so deconvolution, search and raw annotation use one tolerance. A positive "
+                     "value overrides it for the raw annotation only.",
+                     {"advanced"});
+  defaults_.setMinFloat("raw:tol", -1.0);
   defaults_.setValue("raw:calibration_ions", aparam.getValue("calibration_ions"), aparam.getDescription("calibration_ions"), {"advanced"});
   defaults_.setValidStrings("raw:calibration_ions", {"by", "all"});
   defaults_.setValue("raw:score_weight", raw_score_weight,
@@ -2025,6 +2030,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   const double t_residue_sums = lap();
   const double protein_tol = ms2_tol > 0 ? ms2_tol : tol;
+  // one fragment mass tolerance: the raw-spectrum annotation follows the tolerance of the deconvolved MS2 spectra unless raw:tol is given
+  if ((double)param_.getValue("raw:tol") < 0) annotator_param_.setValue("tol", protein_tol);
   // the learned candidate cut reads the ion ladders from the residue sums: c ions NH3 above them; z ions NH3 below, z+1 ions NH3 - H
   const auto ion_types = param_.getValue("ion_type").toStringVector();
   auto hasIonType = [&ion_types](const std::string& t) { return std::find(ion_types.begin(), ion_types.end(), t) != ion_types.end(); };
@@ -3873,7 +3880,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         // with raw-spectrum scoring, every candidate's PrSM is kept here and the best one per spectrum is chosen by the combined score in
         // annotateOnRawSpectra_: the extension score alone (deconvolved masses) picked another protein in 1 of 15 spectra of Eclip_1480
         // where TopPIC's protein had the better raw evidence (offline: 5252 -> 5451 PrSMs, 1435 -> 1500 proteoforms at 1%)
-        extender.run(candidates, dspec, spec_vec, vec_pro, rev_vec_pro, tags_, tol, keep_all);
+        extender.run(candidates, dspec, spec_vec, vec_pro, rev_vec_pro, tags_, protein_tol, keep_all);
         extender.takeProteoforms(proteoforms);
         if (by_entry)
         {

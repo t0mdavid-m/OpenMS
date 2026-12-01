@@ -99,8 +99,12 @@ FLASHAnnotatorAlgorithm::FLASHAnnotatorAlgorithm(): DefaultParamHandler("FLASHAn
 
 void FLASHAnnotatorAlgorithm::setDefaultParams_()
 {
-  defaults_.setValue("tol", 10.0, "Tolerance (ppm) for matching isotope peaks to observed peaks, after calibration.");
-  defaults_.setMinFloat("tol", 0.0);
+  defaults_.setValue("tol", -1.0,
+                     "Fragment mass tolerance (ppm): the tolerance for matching isotope peaks to observed peaks, after calibration. It "
+                     "should be the MS2 tolerance of the deconvolution the PrSMs come from (FLASHDeconv -SD:tol); FLASHTnT sets it to the "
+                     "tolerance of its deconvolved input. -1: not given. A PrSM table does not carry the tolerance, so 10 ppm "
+                     "(FLASHDeconv's default) is then used and FLASHAnnotator says so.");
+  defaults_.setMinFloat("tol", -1.0);
 
   defaults_.setValue("calibrate", "true",
                      "Correct the observed m/z by the median ppm error of the fragment envelopes matched at calibration_tol "
@@ -284,6 +288,7 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
 void FLASHAnnotatorAlgorithm::updateMembers_()
 {
   tol_ = param_.getValue("tol");
+  if (tol_ < 0) tol_ = 10.0; // not given: FLASHDeconv's default tolerance (FLASHTnT always gives it, FLASHAnnotator warns)
   calibrate_on_ = param_.getValue("calibrate").toString() == "true";
   cal_tol_ = param_.getValue("calibration_tol");
   calibration_all_ions_ = param_.getValue("calibration_ions").toString() == "all";

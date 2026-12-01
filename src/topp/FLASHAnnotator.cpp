@@ -226,6 +226,12 @@ protected:
     const int fixed_precursor_charge = getIntOption_("precursor_charge");
 
     Param algorithm_param = getParam_().copy("algorithm:", true);
+    if ((double)algorithm_param.getValue("tol") < 0)
+    {
+      OPENMS_LOG_WARN << "Fragment mass tolerance not given (-algorithm:tol): 10 ppm is used. It should be the MS2 tolerance of the "
+                         "deconvolution the PrSMs come from (FLASHDeconv -SD:tol, also the fragment tolerance of FLASHTnT)." << std::endl;
+      algorithm_param.setValue("tol", 10.0);
+    }
     // ion_type auto: the ion types of each spectrum's fragmentation method, resolved after the spectra are read; the annotator here (b y
     // meanwhile) gives the isotope envelopes and charge caps, which do not depend on the ion types
     const std::vector<std::string> given_ion_types = getParam_().getValue("ion_type").toStringVector();
