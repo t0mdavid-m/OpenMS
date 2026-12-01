@@ -219,7 +219,8 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "the number of pieces a tag needs is taken from the decoy shifts (internal_alpha), separately after Asp, before Pro "
                      "and elsewhere, or fixed (internal_alpha 0: internal_min_tag_length_asp, _pro and internal_min_tag_length). Tag pieces "
                      "count; internal_extension decides which other pieces at authentic cleavages count. The same decoy shifts measure "
-                     "their chance rate.");
+                     "their chance rate. Internal fragments need a determined N-terminus: a PrSM whose start position is undetermined (-1) "
+                     "gets none, because with an open N-terminus a b ion of the true proteoform has the mass of an internal piece.");
   defaults_.setValidStrings("internal_ions", {"true", "false"});
 
   defaults_.setValue("internal_max_length", 150, "Longest internal piece (residues) that is tested.");
@@ -1172,6 +1173,10 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
   result.decoy_matched_fragments = decoy_matched;
 
   if (! internal_on_ || empty || length < 5) return;
+  // undetermined N-terminus (with or without a determined C-terminus): a b ion of the proteoform that really starts at residue i has
+  // exactly the mass of an internal b/y piece starting at i, so no internal piece is tested, counted or reported. An undetermined
+  // C-terminus alone does not have this problem (a y ion differs from the internal piece by water).
+  if (! prsm.known_n_term) return;
 
   // internal pieces [first, last], both ends inside the proteoform, 2 .. internal_max_length residues, every internal ion type
   const auto& aa = residueMasses();
