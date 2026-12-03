@@ -182,9 +182,11 @@ private:
   bool toRawPrSM_(const ProteinHit& hit, FLASHAnnotatorAlgorithm::PrSM& prsm, double& precursor_mass) const;
   /// the raw-evidence score of a hit for the path alternatives of the extension (8 x raw score, as annotateOnRawSpectra_ adds it); the
   /// raw spectra must stay loaded while it is used
-  std::function<double(const ProteinHit&)> alternativeRawScorer_() const;
+  std::function<double(const ProteinHit&)> alternativeRawScorer_(bool shift_corrected = true) const;
   /// path alternatives per candidate protein and extension mode (native: 2, else 0)
   int path_alternatives_ = 0;
+  int native_path_pool_ = 0;        ///< native_path_pool
+  bool native_path_window_ = true;  ///< native_path_window
   /// one PrSM per spectrum: the one with the lowest q-value among the PrSMs of its own FDR class (@p choice_qvalues, per PrSM of @p hits;
   /// each class counted against its own decoys before the choice), then a determined mass and termini, then the higher score, then the
   /// coverage, then the earlier PrSM; @p label and @p score_name go into the log line
@@ -227,6 +229,35 @@ private:
   bool one_proteoform_per_feature_ = true;
   /// native and targeted runs: candidates of every source chosen by the decoy margin of their spectrum, every candidate's PrSM reported
   bool native_ = false;
+  /// native: log the best target and decoy candidate scores per spectrum, round and source (native_margin_report)
+  bool native_margin_report_ = false;
+  /// native: the decoy margin is raised by log10 of the candidate sources searched (native_source_correction)
+  bool native_source_correction_ = true;
+  /// native: the base of the decoy margin (native_margin)
+  double native_margin_ = 2.5;
+  /// native: sliding ladders scored one ion series at a time (sliding_ladder_series single)
+  bool sliding_single_series_ = false;
+  /// native: the stricter margin of a sliding ladder without a mass and with an undetermined terminus (native_ladder_rule)
+  bool native_ladder_rule_ = true;
+  /// native: the decoys of the sliding-ladder source (native_ladder_decoys): 0 the database's, 1 reversed targets, 2 shifted masses
+  int native_ladder_decoys_ = 0;
+  /// native_ladder_decoys shift: the number of decoy shifts used (0: all)
+  std::vector<double> native_ladder_decoy_shifts_;
+  bool native_raw_decision_ = false;
+  bool native_candidate_choice_ = false;
+  bool native_termini_shift_rule_ = false;
+  double raw_score_weight_ = 8.0; ///< raw:score_weight
+  double raw_path_weight_ = 8.0;  ///< raw:path_weight (the choice among path alternatives)
+  bool extension_loglr_ = false; ///< ex:extension_score loglr: extension score in log10 units, added to the raw score without a weight
+  bool run_mass_offset_ = false; ///< run_mass_offset (default mode): one MS2 mass offset per run
+  bool run_mass_offset_ms1_ = false; ///< run_mass_offset both: the precursor masses by an MS1 offset of the run
+  bool native_mass_offset_ = false; ///< native_mass_offset: the spectrum's mass offset is removed before the extension
+  /// candidate_score unified: tag candidates scored as the mass ladders score an anchor
+  bool unified_candidate_score_ = false;
+  /// tag_shift_dedup: the shifts of a tag candidate side that agree within the tolerance count once
+  bool tag_shift_dedup_ = false;
+  /// tag_window: 0 flank, 1 plain, 2 diff (FLASHTaggerAlgorithm::scoreShifts)
+  int tag_window_ = 0;
   double decoy_factor_ = 0, pro_fdr_ = 1;
   /// how many nodes (massses) will be used
   /// at most this many masses (best Qscore first) per spectrum are used: 400, lysate MS2 spectra rarely have this many masses; no cap with

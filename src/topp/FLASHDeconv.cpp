@@ -78,6 +78,14 @@ protected:
                        "A Bruker timsTOF .d directory, or a zipped one (.d.zip), is recognised by its name and read with OpenMS's timsTOF reader (DDA-PASEF or DIA-PASEF): the spectra are summed over the ion mobility scans and centroided, the spectra are numbered by retention time (scan=1, 2, ...), and the ion mobility values are not kept (needs OpenMS built with WITH_OPENTIMS, the default).");
     setValidFormats_("in", ListUtils::create<std::string>("mzML,raw,d"));
 
+    registerStringOption_("raw_spectra", "<choice>", "centroid",
+                          "Spectra taken from a Thermo .raw input (-in):\n"
+                          "- centroid: every scan with Thermo's peak picking, as ThermoRawFileParser and FileConverter convert a .raw file by default.\n"
+                          "- profile: every scan as acquired, i.e. profile where the instrument recorded profile and centroided where it centroided; "
+                          "profile spectra are deconvolved as profile mzML spectra are.\n"
+                          "Recognised by the .raw extension; mzML and Bruker .d inputs ignore the option. The default gives the same results as before.", false);
+    setValidStrings_("raw_spectra", {"centroid", "profile"});
+
     registerOutputFile_("out", "<file>", "", "Default output tsv file containing deconvolved features");
     setValidFormats_("out", ListUtils::create<std::string>("tsv"));
 
@@ -280,7 +288,7 @@ protected:
       opt.setMSLevels(ms_levels);
     }
 
-    FLASHHelperClasses::loadExperiment(in_file, map, opt, log_type_);
+    FLASHHelperClasses::loadExperiment(in_file, map, opt, log_type_, getStringOption_("raw_spectra") == "profile");
 
     std::vector<DeconvolvedSpectrum> deconvolved_spectra;
     std::vector<FLASHHelperClasses::MassFeature> deconvolved_features;

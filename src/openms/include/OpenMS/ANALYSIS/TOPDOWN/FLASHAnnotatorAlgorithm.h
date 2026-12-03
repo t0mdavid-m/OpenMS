@@ -246,9 +246,10 @@ public:
 
     Only those spectra are kept in memory. Scan numbers come from the native IDs; when they carry none, they are the spectrum
     index + 1 (the file is then read a second time, all spectra). The spectra are as in the file (profile or centroided).
+    A Thermo .raw file is read with Thermo's peak picking, or as acquired with @p thermo_profile.
     @return the number of spectra read
   */
-  static Size loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra);
+  static Size loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra, bool thermo_profile = false);
 
   /// the peak arrays of a raw spectrum, centroided with PeakPickerHiRes if it is a profile spectrum, at most the 30000 most intense peaks
   /// (FLASHDeconv's cap for centroided spectra); true if it was centroided here
@@ -267,6 +268,50 @@ public:
            5 no cap (raw charge too low for the proteoform)
   */
   int precursorChargeCap(const MSSpectrum& raw, double precursor_mass, int& reason, double proteoform_mass = 0);
+
+  /**
+    @brief the precursor check of a proteoform mass: its isotope envelope in the precursor region of a spectrum
+
+    The envelope of @p mass is tested as a fragment envelope is (same peaks, tolerance, cosine and correlation), at every charge at
+    which its most abundant peak lies in [@p low, @p high] (m/z; the isolation window). True if one is accepted.
+    @param decoy_matched the decoy shifts (decoy_shifts) for which the mass moved by the shift has an accepted envelope in the same
+           region: the chance of the check in this spectrum, out of @p decoy_tried
+  */
+  bool precursorEnvelope(const PeakArrays& spec, double mass, double low, double high, int& decoy_matched, int& decoy_tried);
+
+  /**
+    @brief The systematic part of ppm errors that are a mix of real matches (a narrow peak at the offset) and chance matches (flat
+    over the search range). The densest window of @p window ppm in the sorted @p errors is taken; it is accepted when its count k is at
+    least @p min_count and beyond a flat distribution of all the errors over +-@p range (Poisson, expected n x window / (2 x range),
+    P(X >= k) below @p p_max). One fixed rule for every spectrum.
+    @return true if accepted; then @p offset is the median of the errors in the window and @p count their number
+  */
+  static bool densestErrorWindow(std::vector<double> errors, double range, double& offset, int& count, double window = 10.0, int min_count = 8,
+                                 double p_max = 1e-3);
+
+  /// a candidate proteoform of one protein in one spectrum, for chooseCandidate
+  struct OPENMS_DLLAPI Candidate
+  {
+    /// 0: the proteoform reported without the choice; then the alternatives
+    int rank = 0;
+    /// the precursor check passed (precursorEnvelope)
+    bool precursor = false;
+    /// both termini are determined, with terminal fragments beyond chance on each side
+    bool termini = false;
+    /// raw score (Result::score), without a correction for a blind mass shift
+    double raw = 0;
+  };
+
+  /**
+    @brief the candidate kept among the candidate proteoforms of one protein in one spectrum
+
+    (a) if some candidates pass the precursor check, only those stay; (b) if some of the ones left have both termini determined beyond
+    chance, only those stay; (c) of the ones left, the lowest rank is kept unless another one has a raw score higher than that one's
+    by at least @p raw_margin: then the one of the highest raw score.
+    @param step 'd' if rank 0 is kept; else the step at which rank 0 was left: 'a', 'b' or 'c'
+    @return the index of the kept candidate in @p candidates
+  */
+  static Size chooseCandidate(const std::vector<Candidate>& candidates, char& step, double raw_margin = 1.0);
 
 protected:
   void updateMembers_() override;
@@ -333,9 +378,11 @@ private:
   /// matchEnvelope_ once the window of the most abundant peak may hold a peak; @p base = mass + z * proton, @p scale = cal_factor / z
   bool searchEnvelope_(const PeakArrays& spec, const PeakOccupancy& occupancy, double base, double scale, int bin, EnvelopeMatch& match) const;
   /// the median ppm error of the calibration envelopes, or 0 if there are fewer than min_calibration_envelopes_
-  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count) const;
+  /// @p estimate: 0 median, 1 densest (both on the nearest peak of each fragment and charge), 3 window (every envelope offset within +-30 ppm, densest)
+  double calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, int estimate) const;
   /// annotate one PrSM (without the scores, which are computed afterwards); @p sorted_intensities: the spectrum's intensities, sorted
-  void annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result) const;
+  /// @p estimate: the calibration estimate used (0 median, 1 densest, 3 window; -1: as calibration_estimate says, both and the better score for "best")
+  void annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result, int estimate = -1) const;
 
   /**
     @brief Read the ion types present in one spectrum (ion_type_detection). Complementary types are tested as sets (b with y, a with x,
@@ -421,6 +468,8 @@ private:
   double tol_ = 10.0;
   double cal_tol_ = 20.0;
   bool calibrate_on_ = true;
+  bool calibration_all_ions_ = false;
+  int calibration_estimate_ = 0; ///< calibration_estimate: 0 median, 1 densest, 2 best (median and densest, the better), 3 window
   int min_peaks_ = 3;
   int min_peaks_small_ = 2;
   std::vector<double> terminal_calibration_ {0.479, 0.697};

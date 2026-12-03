@@ -151,11 +151,28 @@ public:
   /// proteoforms (protein length, modification mass) among the paths of a mode within @p margin of that mode's best score is also extended
   /// with each of the next @p max_alternatives of them in that mode (the best one in the other modes), and the hit with the best extension
   /// score + scorer is kept (the usual one among equal ones). Targets and decoys alike. Without (the default): one path, as before.
-  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin)
+  /// With @p raw_only, the paths of a mode are taken in the order of their score without a margin (as far down as needed for the next
+  /// @p max_alternatives distinct proteoforms); the first-ranked hit is kept unless another one has a scorer value higher by at least 1
+  /// (then the one of the highest scorer value).
+  /// With @p groups, the choice is left to the caller: the hit that would be kept without it (the best extension score + scorer among
+  /// the paths within @p margin) is returned with the meta value CandidateRank 0, and the hits of the other distinct paths (the next
+  /// @p max_alternatives of a mode, of any score) with CandidateRank 1, 2, ...; all carry CandidateOf, the index of their candidate.
+  void setPathAlternatives(std::function<double(const ProteinHit&)> scorer, int max_alternatives, int margin, bool raw_only = false, bool groups = false)
   {
     alternative_scorer_ = std::move(scorer);
     max_path_alternatives_ = alternative_scorer_ ? std::max(0, max_alternatives) : 0;
     path_alternative_margin_ = std::max(0, margin);
+    alternative_raw_only_ = raw_only && ! groups && max_path_alternatives_ > 0;
+    alternative_groups_ = groups && max_path_alternatives_ > 0;
+  }
+
+  /// Trial (FLASHTnT native_path_pool / native_path_window): @p pool > 0 keeps, beside the candidate's first path, only the @p pool
+  /// distinct alternatives of the highest extension score pooled over the modes for the choice by the scorer; @p no_window takes the
+  /// alternatives of a mode in the order of their score without the margin (as the candidate groups do). Call after setPathAlternatives.
+  void setPathAlternativePool(int pool, bool no_window)
+  {
+    alternative_pool_ = max_path_alternatives_ > 0 ? std::max(0, pool) : 0;
+    alternative_no_window_ = no_window && max_path_alternatives_ > 0;
   }
 
 protected:
@@ -288,6 +305,7 @@ private:
     double cur_mass_slack_ = 0;
     /// per series, the cleavage weight of a matched mass at each protein index of the current mode (index k: the bond after k residues)
     std::vector<int> cur_bond_weight_[2];
+    std::vector<int> cur_var_penalty_; ///< extension_score loglr: the penalty of each variable modification on this protein
     /// the fixed modifications of the hit's entry (setFixedModifications; nullptr: none), and their kinds per residue (bits 1 side chain,
     /// 2 N-terminal, 4 C-terminal) in the orientation of cur_oriented_seq_ (empty: none)
     const std::vector<std::pair<int, double>>* fixed_ = nullptr;
@@ -463,7 +481,8 @@ private:
    */
   void run_(const ProteinHit& hit, HitInformation& hi,
             const std::vector<FLASHHelperClasses::Tag>& matched_tags, std::vector<std::pair<bool, std::vector<int>>>& tag_positions,
-            std::map<int, std::vector<Size>>& all_paths_per_mode, int max_mod_cntr_for_last_mode, int alternative, int& alternatives); // per hit
+            std::map<int, std::vector<Size>>& all_paths_per_mode, int max_mod_cntr_for_last_mode, int alternative, int& alternatives,
+            int* alternatives_in_margin = nullptr, bool within_margin_only = false); // per hit
 
   /**
    * get the vertex number from the values describing the position on the multidimensional graph for extension algorithm
@@ -558,6 +577,13 @@ private:
   /// log2(cleavage rate / mean) of a bond by the residue before and after it, per series (0 b/y, 1 c/z), indexed by residue - 'A'
   double cleavage_before_[2][26] = {}, cleavage_after_[2][26] = {};
   double cleavage_weight_ = 0;
+  /// extension_score loglr (trial): matched masses, the cleavage term and the penalties as log10 likelihood ratios, in units of
+  /// 1 / loglr_points_ log10 (the path scores stay integers; the DAG packs them)
+  bool loglr_ = false;
+  static constexpr int loglr_points_ = 3;
+  static constexpr double loglr_residue_mass_ = 111.05; ///< mean residue mass (the density of the residue sums of a protein, L / M)
+  int truncationPenalty_(Size length) const;
+  int blindPenalty_(Size length, double tol, bool unimod) const;
   /// fill the built-in cleavage tables, or read cleavage_table (series<TAB>before|after<TAB>residue<TAB>log2 ratio)
   void loadCleavageTables_();
   std::vector<double> suffix_shifts_;
@@ -571,6 +597,11 @@ private:
   std::function<double(const ProteinHit&)> alternative_scorer_;
   int max_path_alternatives_ = 0;
   int path_alternative_margin_ = 0;
+  bool alternative_raw_only_ = false;
+  bool alternative_groups_ = false;
+  int alternative_pool_ = 0;
+  bool alternative_no_window_ = false;
+  double alternative_raw_margin_ = 1.0;
   /// per database entry, its fixed modifications (position, mass) and their kinds (setFixedModifications); nullptr: none
   const std::vector<std::vector<std::pair<int, double>>>* fixed_masses_ = nullptr;
   const std::vector<std::vector<std::pair<int, std::uint8_t>>>* occupancy_ = nullptr;

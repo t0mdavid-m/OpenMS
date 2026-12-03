@@ -99,14 +99,40 @@ FLASHAnnotatorAlgorithm::FLASHAnnotatorAlgorithm(): DefaultParamHandler("FLASHAn
 
 void FLASHAnnotatorAlgorithm::setDefaultParams_()
 {
-  defaults_.setValue("tol", 10.0, "Tolerance (ppm) for matching isotope peaks to observed peaks, after calibration.");
-  defaults_.setMinFloat("tol", 0.0);
+  defaults_.setValue("tol", -1.0,
+                     "Fragment mass tolerance (ppm): the tolerance for matching isotope peaks to observed peaks, after calibration. It "
+                     "should be the MS2 tolerance of the deconvolution the PrSMs come from (FLASHDeconv -SD:tol); FLASHTnT sets it to the "
+                     "tolerance of its deconvolved input. -1: not given. A PrSM table does not carry the tolerance, so 10 ppm "
+                     "(FLASHDeconv's default) is then used and FLASHAnnotator says so.");
+  defaults_.setMinFloat("tol", -1.0);
 
   defaults_.setValue("calibrate", "true",
                      "Correct the observed m/z by the median ppm error of the fragment envelopes matched at calibration_tol "
                      "(computed per PrSM, from its b/y fragments).");
   defaults_.setValidStrings("calibrate", {"true", "false"});
 
+  defaults_.setValue("calibration_ions", "all",
+                     "Ion types whose fragment envelopes the calibration is estimated from. "
+                     "all (default): every annotated ion type, i.e. the ion types of the spectrum's fragmentation. "
+                     "by (the default before): the b and y fragments when b or y is among the ion types (every ion type otherwise); with c "
+                     "and z forms plus y, as for electron-based fragmentation, that is the y fragments alone, often fewer than an "
+                     "estimate needs or matched by chance. The rule of calibration_estimate is the same for both; with b and y as the "
+                     "only ion types, or with neither among them, both choices are the same.");
+  defaults_.setValidStrings("calibration_ions", {"by", "all"});
+  defaults_.setValue("calibration_estimate", "window",
+                     "How the m/z calibration of a PrSM is estimated. window (default): described last. median: the median of the errors "
+                     "of all envelopes matched at calibration_tol (the default before); chance matches, which are spread over the whole "
+                     "window, pull it towards 0, so an offset near or beyond 'tol' is not found. densest: the median of the densest 10 ppm of the errors, taken only when that window "
+                     "holds at least 5 envelopes and more than a flat spread explains (Poisson, P below 0.001); otherwise no correction. "
+                     "best: the PrSM is annotated with each estimate and the annotation with more matched fragments beyond those of its "
+                     "decoy shifts is kept (the median one if equal; targets and decoys alike; twice the time). "
+                     "window: median, densest and best take, per fragment and charge, the peak nearest to the uncalibrated position within "
+                     "calibration_tol, which in a dense spectrum is often a chance peak nearer than the real one, so their estimates are "
+                     "biased towards 0. window instead records every offset within 30 ppm (calibration_tol is not used) at which a peak at "
+                     "the most abundant isotope has the envelope's other isotope peaks at the same offset (within half of tol; at least "
+                     "min_peaks), and takes the densest 10 ppm of these offsets by the rule of densest; no calibration if no window "
+                     "passes. In every case the decoy shifts are annotated with the calibration of the PrSM.");
+  defaults_.setValidStrings("calibration_estimate", {"median", "densest", "best", "window"});
   defaults_.setValue("calibration_tol", 20.0, "Tolerance (ppm) of the calibration pass.");
   defaults_.setMinFloat("calibration_tol", 0.0);
 
@@ -114,9 +140,12 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
   defaults_.setValidStrings("ion_type", {"b", "c", "a", "y", "z", "x", "zp1", "zp2"});
 
   defaults_.setValue("ion_type_detection", "false",
-                     "Read the ion types from each spectrum. 'false': every ion type of 'ion_type' is annotated. 'true': the ion types of "
-                     "'ion_type' are candidates (give all eight to let the spectrum decide), and for each PrSM only the ion types that "
-                     "the spectrum supports above chance are annotated. Complementary ion types are tested together, as sets: b with y, "
+                     "Choose the ion types of each PrSM within the pool of its spectrum. 'false': every ion type of the pool is annotated. "
+                     "'true': the pool gives the candidates, and for each PrSM only the ion types that the spectrum supports above chance "
+                     "are annotated. The pool is 'ion_type': with FLASHAnnotator -ion_type auto, the ion types of the spectrum's own "
+                     "fragmentation method (or of -fragmentation), e.g. b y for HCD and CID, b c y z zp1 for EThcD, EChcD and ECD-HCD, "
+                     "c zp1 y for ETD and ECD, so a collisional spectrum is never given c or z ions; with ion types given explicitly, "
+                     "those for every spectrum. Complementary ion types are tested together, as sets: b with y, "
                      "a with x, and c with one of z, z+1 and z+2 (a type given without its partner is tested alone). A set is kept when "
                      "its bonds not covered by the sets already kept exceed those of the decoy shifts of even index (Poisson, P below "
                      "0.01 divided by the number of sets left); the strongest set is taken first. The kept ion types are reported per "
@@ -194,7 +223,8 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
                      "the number of pieces a tag needs is taken from the decoy shifts (internal_alpha), separately after Asp, before Pro "
                      "and elsewhere, or fixed (internal_alpha 0: internal_min_tag_length_asp, _pro and internal_min_tag_length). Tag pieces "
                      "count; internal_extension decides which other pieces at authentic cleavages count. The same decoy shifts measure "
-                     "their chance rate.");
+                     "their chance rate. Internal fragments need a determined N-terminus: a PrSM whose start position is undetermined (-1) "
+                     "gets none, because with an open N-terminus a b ion of the true proteoform has the mass of an internal piece.");
   defaults_.setValidStrings("internal_ions", {"true", "false"});
 
   defaults_.setValue("internal_max_length", 150, "Longest internal piece (residues) that is tested.");
@@ -258,8 +288,14 @@ void FLASHAnnotatorAlgorithm::setDefaultParams_()
 void FLASHAnnotatorAlgorithm::updateMembers_()
 {
   tol_ = param_.getValue("tol");
+  if (tol_ < 0) tol_ = 10.0; // not given: FLASHDeconv's default tolerance (FLASHTnT always gives it, FLASHAnnotator warns)
   calibrate_on_ = param_.getValue("calibrate").toString() == "true";
   cal_tol_ = param_.getValue("calibration_tol");
+  calibration_all_ions_ = param_.getValue("calibration_ions").toString() == "all";
+  {
+    const std::string estimate = param_.getValue("calibration_estimate").toString();
+    calibration_estimate_ = estimate == "densest" ? 1 : (estimate == "best" ? 2 : (estimate == "window" ? 3 : 0));
+  }
   min_peaks_ = param_.getValue("min_peaks");
   min_rel_iso_ = param_.getValue("min_rel_isotope_intensity");
   min_cos_ = param_.getValue("min_cos");
@@ -317,7 +353,7 @@ void FLASHAnnotatorAlgorithm::updateMembers_()
   ion_for_calibration_.clear();
   for (const auto& ion : ion_types_)
   {
-    ion_for_calibration_.push_back(! has_by || ion == "b" || ion == "y");
+    ion_for_calibration_.push_back(calibration_all_ions_ || ! has_by || ion == "b" || ion == "y");
   }
 
   // ion types of the same terminus whose shifts differ by a few isotope spacings (z, z+1, z+2) match the same envelope one
@@ -823,14 +859,17 @@ bool FLASHAnnotatorAlgorithm::searchEnvelope_(const PeakArrays& spec, const Peak
   return true;
 }
 
-double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count) const
+double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::vector<Fragment>& fragments, int& count, int estimate) const
 {
   count = 0;
   if (spec.mzs.empty()) return 0;
   const int size = (int)spec.mzs.size();
   const double min_mz = spec.mzs.front();
   const double max_mz = spec.mzs.back();
-  const double tol = cal_tol_ * 1e-6;
+  const bool window = estimate == 3, densest = estimate == 1;
+  constexpr double window_range = 30.0; // ppm, the search range of the window estimate
+  const double tol = (window ? window_range : cal_tol_) * 1e-6;
+  const double isotope_tol = 0.5 * tol_ * 1e-6; // window: the isotopes of an envelope share its offset
   std::vector<double> errors;
 
   for (const auto& f : fragments)
@@ -851,6 +890,27 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
       const double high = (base + table_.iso_index[end - 1] * Constants::C13C12_MASSDIFF_U) / z;
       if (low * (1 - tol) > max_mz) continue;
       if (high * (1 + tol) < min_mz) break; // higher charges are further below
+
+      if (window)
+      {
+        // every peak within the range of the most abundant isotope is a candidate offset; it counts when the other isotopes have peaks at
+        // the same offset (at least min_peaks_ of the envelope in all)
+        const double apex_target = (base + table_.iso_index[apex] * Constants::C13C12_MASSDIFF_U) / z;
+        for (int i = firstPeakAtOrAbove(spec, apex_target * (1 - tol)); i < size && spec.mzs[i] <= apex_target * (1 + tol); i++)
+        {
+          const double scale = spec.mzs[i] / apex_target;
+          int matched = 1, unsearched = predicted - 1, lb = 0;
+          for (int j = begin; j < end && matched + unsearched >= min_peaks_; j++)
+          {
+            if (j == apex) continue;
+            const double t = (base + table_.iso_index[j] * Constants::C13C12_MASSDIFF_U) / z * scale;
+            unsearched--;
+            if (nearestPeak(spec, 0, size, t, t * isotope_tol, lb) >= 0) matched++;
+          }
+          if (matched >= min_peaks_) errors.push_back((scale - 1.0) * 1e6);
+        }
+        continue;
+      }
 
       // the error is measured on the monoisotopic peak if it is kept and matched, else on the most abundant one
       double target = (base + table_.iso_index[apex] * Constants::C13C12_MASSDIFF_U) / z;
@@ -896,6 +956,12 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
 
   count = (int)errors.size();
   if (count < min_calibration_envelopes_) return 0;
+  if (densest || window)
+  {
+    double offset = 0;
+    int in_window = 0;
+    return densestErrorWindow(errors, window ? window_range : cal_tol_, offset, in_window, 10.0, min_calibration_envelopes_) ? offset : 0.0;
+  }
   const Size mid = errors.size() / 2;
   std::nth_element(errors.begin(), errors.begin() + mid, errors.end());
   double median = errors[mid];
@@ -906,8 +972,45 @@ double FLASHAnnotatorAlgorithm::calibrate_(const PeakArrays& spec, const std::ve
   return median;
 }
 
-void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result) const
+bool FLASHAnnotatorAlgorithm::densestErrorWindow(std::vector<double> errors, double range, double& offset, int& count, double window, int min_count,
+                                                double p_max)
 {
+  offset = 0;
+  count = 0;
+  if (errors.empty() || range <= 0) return false;
+  std::sort(errors.begin(), errors.end());
+  Size best_first = 0, best_count = 0, last = 0;
+  for (Size first = 0; first < errors.size(); first++)
+  {
+    while (last < errors.size() && errors[last] - errors[first] <= window) last++;
+    if (last - first > best_count)
+    {
+      best_count = last - first;
+      best_first = first;
+    }
+  }
+  const double expected = std::max(0.5, (double)errors.size() * window / (2 * range));
+  if ((int)best_count < min_count || boost::math::gamma_p((double)best_count, expected) >= p_max) return false; // P(X >= k), X ~ Poisson
+  count = (int)best_count;
+  const Size mid = best_first + best_count / 2;
+  offset = best_count % 2 == 1 ? errors[mid] : 0.5 * (errors[mid - 1] + errors[mid]);
+  return true;
+}
+
+void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::vector<double>& sorted_intensities, const PrSM& prsm, Result& result,
+                                          int estimate) const
+{
+  if (estimate < 0 && calibration_estimate_ == 2 && calibrate_on_)
+  {
+    Result other;
+    annotateOne_(spec, sorted_intensities, prsm, result, 0);
+    annotateOne_(spec, sorted_intensities, prsm, other, 1);
+    // the scores are computed later, over the PrSMs of a spectrum: here the matched fragments beyond the PrSM's own decoy fragments decide
+    const double sets = std::max<double>(1.0, (double)decoy_shifts_.size());
+    if (other.matched_fragments - other.decoy_matched_fragments / sets > result.matched_fragments - result.decoy_matched_fragments / sets) result = std::move(other);
+    return;
+  }
+  const int used_estimate = estimate < 0 ? calibration_estimate_ : estimate;
   auto density_at = [&spec](double mz) { return densityAt_(spec, mz); };
   auto rank_of = [&sorted_intensities](double intensity) { return rankOf_(sorted_intensities, intensity); };
   std::vector<Fragment> fragments, span_fragments;
@@ -918,7 +1021,7 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
   result.envelopes.clear();
 
   int cal_count = 0;
-  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count) : 0.0;
+  const double cal_ppm = calibrate_on_ ? calibrate_(spec, fragments, cal_count, used_estimate) : 0.0;
   const double cal_factor = 1.0 + cal_ppm * 1e-6;
   result.calibration_ppm = cal_ppm;
   result.calibration_envelopes = cal_count;
@@ -1075,6 +1178,10 @@ void FLASHAnnotatorAlgorithm::annotateOne_(const PeakArrays& spec, const std::ve
   result.decoy_matched_fragments = decoy_matched;
 
   if (! internal_on_ || empty || length < 5) return;
+  // undetermined N-terminus (with or without a determined C-terminus): a b ion of the proteoform that really starts at residue i has
+  // exactly the mass of an internal b/y piece starting at i, so no internal piece is tested, counted or reported. An undetermined
+  // C-terminus alone does not have this problem (a y ion differs from the internal piece by water).
+  if (! prsm.known_n_term) return;
 
   // internal pieces [first, last], both ends inside the proteoform, 2 .. internal_max_length residues, every internal ion type
   const auto& aa = residueMasses();
@@ -1821,7 +1928,8 @@ namespace
   };
 } // namespace
 
-Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra)
+Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const std::set<int>& scans, std::map<int, MSSpectrum>& spectra,
+                                          bool thermo_profile)
 {
   if (FileHandler::getTypeByFileName(mzml_file) == FileTypes::RAW)
   {
@@ -1833,7 +1941,8 @@ Size FLASHAnnotatorAlgorithm::loadSpectra(const std::string& mzml_file, const st
     PeakFileOptions options = file_handler.getOptions();
     options.setMSLevels({2, 3, 4, 5});
     file_handler.setOptions(options);
-    file_handler.loadExperiment(mzml_file, map, {FileTypes::RAW}, ProgressLogger::NONE);
+    if (thermo_profile) { FLASHHelperClasses::loadExperiment(mzml_file, map, options, ProgressLogger::NONE, true); } // the scans as acquired
+    else { file_handler.loadExperiment(mzml_file, map, {FileTypes::RAW}, ProgressLogger::NONE); }
     NeededSpectraConsumer consumer(scans, false, spectra);
     for (auto& spec : map) consumer.consumeSpectrum(spec);
     return consumer.readCount();
@@ -1978,5 +2087,68 @@ int FLASHAnnotatorAlgorithm::precursorChargeCap(const MSSpectrum& raw, double pr
   }
   reason = 4;
   return 0;
+}
+
+bool FLASHAnnotatorAlgorithm::precursorEnvelope(const PeakArrays& spec, double mass, double low, double high, int& decoy_matched, int& decoy_tried)
+{
+  decoy_matched = 0;
+  decoy_tried = 0;
+  if (mass <= 0 || high <= low || low <= Constants::PROTON_MASS_U || spec.mzs.empty()) return false;
+  double top = mass;
+  for (double shift : decoy_shifts_) top = std::max(top, mass + shift);
+  if (top + 200.0 > max_mass_) return false;
+  ensureIsotopeTable_(top + 200.0);
+  PeakOccupancy occupancy;
+  occupancy.build(spec);
+  auto accepted = [&](double m) {
+    if (m <= 0) return false;
+    const int bin = massToBin_(m);
+    // the charges at which the envelope can reach into the window; the most abundant peak has to lie in it
+    const int z_low = std::max(1, (int)std::floor(m / (high - Constants::PROTON_MASS_U)) - 1);
+    const int z_high = (int)std::ceil((m + 200.0) / (low - Constants::PROTON_MASS_U)) + 1;
+    for (int z = z_low; z <= z_high; z++)
+    {
+      EnvelopeMatch match;
+      if (! matchEnvelope_(spec, occupancy, m, bin, z, 1.0, match) || match.apex_peak < 0) continue;
+      const double mz = spec.mzs[match.apex_peak];
+      if (mz >= low && mz <= high) return true;
+    }
+    return false;
+  };
+  for (double shift : decoy_shifts_)
+  {
+    decoy_tried++;
+    decoy_matched += accepted(mass + shift) ? 1 : 0;
+  }
+  return accepted(mass);
+}
+
+Size FLASHAnnotatorAlgorithm::chooseCandidate(const std::vector<Candidate>& candidates, char& step, double raw_margin)
+{
+  step = 'd';
+  if (candidates.empty()) return 0;
+  std::vector<Size> left(candidates.size());
+  std::iota(left.begin(), left.end(), (Size)0);
+  Size first = 0; // the candidate reported without the choice
+  for (Size i = 1; i < candidates.size(); i++)
+    if (candidates[i].rank < candidates[first].rank) first = i;
+  auto narrow = [&](bool Candidate::*passes, char name) {
+    std::vector<Size> kept;
+    for (Size i : left)
+      if (candidates[i].*passes) kept.push_back(i);
+    if (kept.empty() || kept.size() == left.size()) return;
+    if (step == 'd' && std::find(kept.begin(), kept.end(), first) == kept.end()) step = name;
+    left.swap(kept);
+  };
+  narrow(&Candidate::precursor, 'a');
+  narrow(&Candidate::termini, 'b');
+  Size usual = left[0];
+  for (Size i : left)
+    if (candidates[i].rank < candidates[usual].rank) usual = i;
+  Size best = usual;
+  for (Size i : left)
+    if (candidates[i].raw >= candidates[usual].raw + raw_margin && candidates[i].raw > candidates[best].raw) best = i;
+  if (step == 'd' && best != first) step = 'c';
+  return best;
 }
 } // namespace OpenMS

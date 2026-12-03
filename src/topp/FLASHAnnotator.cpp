@@ -98,6 +98,14 @@ protected:
                        "WITH_OPENTIMS, the default).", true);
     setValidFormats_("in", ListUtils::create<std::string>("mzML,raw,d"));
 
+    registerStringOption_("raw_spectra", "<choice>", "centroid",
+                          "Spectra taken from a Thermo .raw input (-in):\n"
+                          "- centroid: every scan with Thermo's peak picking, as ThermoRawFileParser and FileConverter convert a .raw file by default.\n"
+                          "- profile: every scan as acquired, i.e. profile where the instrument recorded profile and centroided where it centroided; "
+                          "profile spectra are centroided here (PeakPickerHiRes), as profile mzML spectra are.\n"
+                          "Recognised by the .raw extension; mzML and Bruker .d inputs ignore the option. The default gives the same results as before.", false);
+    setValidStrings_("raw_spectra", {"centroid", "profile"});
+
     registerInputFile_("in_prsm", "<file>", "", "Input PrSM tsv file: -out_prsm of FLASHTnT, or any tsv with the columns Scan and ProForma (optionally PrecursorMass).", true);
     setValidFormats_("in_prsm", ListUtils::create<std::string>("tsv"));
 
@@ -218,6 +226,12 @@ protected:
     const int fixed_precursor_charge = getIntOption_("precursor_charge");
 
     Param algorithm_param = getParam_().copy("algorithm:", true);
+    if ((double)algorithm_param.getValue("tol") < 0)
+    {
+      OPENMS_LOG_WARN << "Fragment mass tolerance not given (-algorithm:tol): 10 ppm is used. It should be the MS2 tolerance of the "
+                         "deconvolution the PrSMs come from (FLASHDeconv -SD:tol, also the fragment tolerance of FLASHTnT)." << std::endl;
+      algorithm_param.setValue("tol", 10.0);
+    }
     // ion_type auto: the ion types of each spectrum's fragmentation method, resolved after the spectra are read; the annotator here (b y
     // meanwhile) gives the isotope envelopes and charge caps, which do not depend on the ion types
     const std::vector<std::string> given_ion_types = getParam_().getValue("ion_type").toStringVector();
@@ -315,7 +329,7 @@ protected:
     //-------------------------------------------------------------
     time = std::chrono::steady_clock::now();
     std::map<int, MSSpectrum> raw_map;
-    const Size read_count = FLASHAnnotatorAlgorithm::loadSpectra(in_file, needed_scans, raw_map);
+    const Size read_count = FLASHAnnotatorAlgorithm::loadSpectra(in_file, needed_scans, raw_map, getStringOption_("raw_spectra") == "profile");
     std::vector<MSSpectrum> raw_spectra;
     std::map<int, int> scan_to_slot;
     raw_spectra.reserve(raw_map.size());

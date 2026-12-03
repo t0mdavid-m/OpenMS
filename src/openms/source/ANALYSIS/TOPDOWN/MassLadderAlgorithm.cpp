@@ -164,6 +164,7 @@ struct Window
   std::uint32_t protein = 0, i = 0, j = 0;
   int isotope = 0;            // the isotope error (-1, 0, 1) at which the window mass equals the precursor mass
   int form = 0;               // the form of the window (0 unmodified; else 1 + the index of its terminal modification form)
+  int delta = 0;              // 0, or 1 + the index of the unplaced modification mass the window was accepted with (window_deltas_)
   std::vector<int> counts;    // matched positions per target set (for the tags)
 };
 
@@ -1220,9 +1221,44 @@ void MassLadderAlgorithm::searchPrecursorLadders(const std::vector<double>& mass
         if (found.top.size() > top_n) found.top.pop_back();
       }
     }
+    // windows with unplaced modifications (setWindowDeltas): the windows of the precursor mass minus each delta, unmodified and with
+    // the terminal forms looked up at the protein N-terminus
+    precursor_ladder::Result with_delta;
+    for (Size d = 0; d < window_deltas_.size(); d++)
+    {
+      for (Size f = 0; f <= window_forms_.size(); f++)
+      {
+        if (f == 0) { sweep(form_sets[0], precursor_masses[n] - window_deltas_[d], nullptr, part); }
+        else if (window_forms_[f - 1].protein_start)
+        {
+          startWindows(form_sets[f], window_forms_[f - 1], precursor_masses[n] - window_forms_[f - 1].mass - window_deltas_[d], part);
+        }
+        else continue;
+        with_delta.hypotheses += part.hypotheses;
+        for (auto& w : part.top)
+        {
+          w.form = (int)f;
+          w.delta = (int)d + 1;
+          if (with_delta.top.size() >= top_n && ! precursor_ladder::isBetter(w, with_delta.top.back())) continue;
+          with_delta.top.insert(std::upper_bound(with_delta.top.begin(), with_delta.top.end(), w, precursor_ladder::isBetter), std::move(w));
+          if (with_delta.top.size() > top_n) with_delta.top.pop_back();
+        }
+      }
+    }
     auto& result = results[n];
-    result.windows = found.hypotheses;
-    const double log_hypotheses = std::log10((double)std::max(found.hypotheses, (std::size_t)1));
+    result.windows = found.hypotheses + with_delta.hypotheses;
+    double log_hypotheses = std::log10((double)std::max(found.hypotheses, (std::size_t)1));
+    double log_delta_hypotheses = std::log10((double)std::max(with_delta.hypotheses, (std::size_t)1));
+    if (! delta_own_class_) log_hypotheses = log_delta_hypotheses = std::log10((double)std::max(result.windows, (Size)1));
+    if (! with_delta.top.empty())
+    {
+      // one list, by the corrected score (stable: the windows without a delta first among equal ones)
+      for (auto& w : with_delta.top) found.top.push_back(std::move(w));
+      auto corrected = [&](const precursor_ladder::Window& w) { return w.log_p - (w.delta > 0 ? log_delta_hypotheses : log_hypotheses); };
+      std::stable_sort(found.top.begin(), found.top.end(),
+                       [&](const precursor_ladder::Window& a, const precursor_ladder::Window& b) { return corrected(a) > corrected(b); });
+      if (found.top.size() > top_n) found.top.resize(top_n);
+    }
     for (Size r = 0; r < found.top.size(); r++)
     {
       const auto& win = found.top[r];
@@ -1261,7 +1297,8 @@ void MassLadderAlgorithm::searchPrecursorLadders(const std::vector<double>& mass
       if (cand.ladders.empty()) continue; // only possible with more than one ion type per side
       cand.protein = win.protein;
       cand.rank = (int)r + 1;
-      cand.score = win.log_p - log_hypotheses;
+      cand.score = win.log_p - (win.delta > 0 ? log_delta_hypotheses : log_hypotheses);
+      if (win.delta > 0) cand.delta = window_deltas_[win.delta - 1];
       cand.window_start = (int)win.i;
       cand.window_end = (int)win.j;
       cand.isotope = win.isotope;
@@ -1291,6 +1328,10 @@ void MassLadderAlgorithm::preparePrecursorWindows(const std::vector<double>& pre
     {
       if (! wf.protein_start && m - wf.mass > 0 && m - wf.mass <= 1e6) masses.push_back(m - wf.mass);
     }
+    for (double delta : window_deltas_)
+    {
+      if (m - delta > 0 && m - delta <= 1e6) masses.push_back(m - delta);
+    }
   }
   std::sort(masses.begin(), masses.end());
   masses.erase(std::unique(masses.begin(), masses.end()), masses.end());
@@ -1301,7 +1342,7 @@ void MassLadderAlgorithm::preparePrecursorWindows(const std::vector<double>& pre
   for (double m : masses) queries.push_back(precursor_ladder::makeQuery(m, precursor_tol_ppm, h2o, Constants::C13C12_MASSDIFF_U));
   Size prepared = 0;
   if (! precursor_ladder::findWindows(segments_, window_sums_, queries, h2o, Constants::C13C12_MASSDIFF_U, precursor_ladder_min_length,
-                                      (Size)1 << 27, prepared, prepared_chunks_, prepared_windows_, prepared_window_count_, prepared_offsets_)
+                                      (Size)1 << (window_deltas_.empty() ? 27 : 29), prepared, prepared_chunks_, prepared_windows_, prepared_window_count_, prepared_offsets_)
       || prepared == 0)
   {
     clearPrecursorWindows();
@@ -1506,7 +1547,10 @@ void MassLadderAlgorithm::searchSlidingLadders(const std::vector<const std::vect
     if (seg_best.size() < n * n_segments * 4) seg_best.resize(n * n_segments * 4); // reset per segment below, by the thread that scans it
 #pragma omp parallel if (! omp_in_parallel())
     {
-      std::vector<int> k(n, 0);
+      // matched positions per spectrum; with single_series_ per spectrum and ion type (index of its target set)
+      const Size n_types = single_series_ ? std::max(ion_residue_shifts_.size(), (Size)1) : 1;
+      std::vector<int> k(n * n_types, 0);
+      std::vector<char> is_touched(n, 0);
       std::vector<Size> touched;
       touched.reserve(n);
       std::vector<std::pair<double, int>> forms; // the forms of an anchor: modification mass and index (-1 none)
@@ -1565,19 +1609,44 @@ void MassLadderAlgorithm::searchSlidingLadders(const std::vector<const std::vect
                 for (std::uint64_t m = mask[bin] & active; m != 0; m &= m - 1)
                 {
                   const Size s = (Size)std::countr_zero(m);
-                  for (const auto& set : sets[s])
+                  for (Size ti = 0; ti < sets[s].size(); ti++)
                   {
+                    const auto& set = sets[s][ti];
                     if (set.isPrefix() != prefix || ! set.matches(v)) continue;
-                    if (k[s]++ == 0) touched.push_back(s);
-                    break;
+                    if (! is_touched[s])
+                    {
+                      is_touched[s] = 1;
+                      touched.push_back(s);
+                    }
+                    if (! single_series_)
+                    {
+                      k[s]++;
+                      break; // a position counts once, whatever ion types match it
+                    }
+                    k[s * n_types + ti]++; // a position counts for each ion type that matches it
                   }
                 }
               }
               for (Size s : touched)
               {
-                const int matched = k[s];
-                k[s] = 0;
-                if (matched < precursor_ladder_min_k) continue;
+                is_touched[s] = 0;
+                int matched = 0; // any ion type: the positions matched; single series: those of the best-scoring ion type (below)
+                if (! single_series_)
+                {
+                  matched = k[s];
+                  k[s] = 0;
+                  if (matched < precursor_ladder_min_k) continue;
+                }
+                else
+                {
+                  int most = 0;
+                  for (Size ti = 0; ti < n_types; ti++) most = std::max(most, k[s * n_types + ti]);
+                  if (most < precursor_ladder_min_k)
+                  {
+                    for (Size ti = 0; ti < n_types; ti++) k[s * n_types + ti] = 0;
+                    continue;
+                  }
+                }
                 // the positions up to the spectrum's largest residue sum of this side, and the farthest of them (residue sums rise along x)
                 long positions = 0;
                 double v_far = 0, f_far = 0;
@@ -1589,13 +1658,41 @@ void MassLadderAlgorithm::searchSlidingLadders(const std::vector<const std::vect
                   v_far = v;
                   if (F != nullptr) f_far = prefix ? F[x] - F[anchor] : F[anchor] - F[x];
                 }
-                double weight = 0;
-                for (const auto& set : sets[s])
+                const double density = (double)positions / (F != nullptr ? v_far - f_far : v_far);
+                double log_p = 0;
+                if (! single_series_)
                 {
-                  if (set.isPrefix() == prefix) weight += set.weightUpTo(v_far + delta);
+                  double weight = 0;
+                  for (const auto& set : sets[s])
+                  {
+                    if (set.isPrefix() == prefix) weight += set.weightUpTo(v_far + delta);
+                  }
+                  const double lambda = density * weight;
+                  log_p = -std::log10(std::max(boost::math::gamma_p((double)matched, std::max(lambda, 1e-12)), 1e-300));
                 }
-                const double lambda = (double)positions / (F != nullptr ? v_far - f_far : v_far) * weight;
-                const double log_p = -std::log10(std::max(boost::math::gamma_p((double)matched, std::max(lambda, 1e-12)), 1e-300));
+                else
+                {
+                  // one ion series at a time (as a sequence tag): each ion type of the side by its own matched positions and its own
+                  // tolerance widths, the best of them minus log10 of the ion types of the side (the series tested)
+                  int side_types = 0;
+                  for (Size ti = 0; ti < sets[s].size(); ti++)
+                  {
+                    const auto& set = sets[s][ti];
+                    if (set.isPrefix() != prefix) continue;
+                    side_types++;
+                    const int k_t = k[s * n_types + ti];
+                    k[s * n_types + ti] = 0;
+                    if (k_t < precursor_ladder_min_k) continue;
+                    const double lambda = density * set.weightUpTo(v_far + delta);
+                    const double lp = -std::log10(std::max(boost::math::gamma_p((double)k_t, std::max(lambda, 1e-12)), 1e-300));
+                    if (lp > log_p)
+                    {
+                      log_p = lp;
+                      matched = k_t;
+                    }
+                  }
+                  log_p -= std::log10((double)std::max(side_types, 1));
+                }
                 auto& b = seg_best[(s * n_segments + (Size)si) * 4 + slot];
                 if (log_p > b.log_p) // the first anchor among equal ones
                 {

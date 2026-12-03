@@ -110,9 +110,24 @@ public:
    * residue sum. A database entry with fixed modifications (ProteoformDatabase) passes the mass of its residues without them, so that
    * fixed masses no match touches do not raise its score over the same entry without them.
    * @param best_count if not nullptr: the match count of the best shift (0 if none)
+   * @param window the tolerance window of a mass m at a shift from a tag of flanking mass f (x = m + shift): 0, tol x (max(m, x) + f),
+   * the errors of m and f added; 1, tol x max(m, x); 2, tol x max(|m - f|, 1000 Da), the error of a mass difference under a common
+   * calibration error. The chance of a match (lambda) uses the same window.
    */
   static double scoreShifts(const std::vector<double>& masses, const std::vector<double>& residue_sums, const double* shifts,
-                            const double* flanks, Size count, double tol_ppm, double density_mass = 0, int* best_count = nullptr);
+                            const double* flanks, Size count, double tol_ppm, double density_mass = 0, int* best_count = nullptr, int window = 0);
+
+  /**
+   * @brief The score of one side as the mass ladders score an anchor (candidate_score unified): for each shift and each ion type of the
+   * side taken as the series of the tag, the ladder positions (residue sums) matched by a mass of any ion type of the side are counted,
+   * each position once, and compared with Poisson(lambda), lambda = positions in reach of the masses / their residue-sum span x the
+   * tolerance widths of the masses of the side's ion types in reach. The best -log10 P minus log10 of the shifts times the ion types.
+   * @param side_offsets per ion type of the side: fragment mass minus residue sum
+   * Other parameters as scoreShifts.
+   */
+  static double scoreShiftsUnified(const std::vector<double>& masses, const std::vector<double>& residue_sums, const double* shifts,
+                                   const double* flanks, Size count, double tol_ppm, const std::vector<double>& side_offsets,
+                                   double density_mass = 0, int* best_count = nullptr);
 
   /**
    * @brief scoreShifts with the residue sum at or above a mass looked up in @p sum_index (indexResidueSums of @p residue_sums) instead of
@@ -120,7 +135,7 @@ public:
    */
   static double scoreShifts(const std::vector<double>& masses, const std::vector<double>& residue_sums, const std::vector<std::uint32_t>& sum_index,
                             const double* shifts, const double* flanks, Size count, double tol_ppm, double density_mass = 0,
-                            int* best_count = nullptr);
+                            int* best_count = nullptr, int window = 0);
 
   /// the index of scoreShifts: per 64 Da from 0, the number of residue sums below; empty unless the sums are sorted, from 0 or above
   static void indexResidueSums(const std::vector<double>& residue_sums, std::vector<std::uint32_t>& sum_index);
