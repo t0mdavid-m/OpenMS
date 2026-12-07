@@ -480,7 +480,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "proteins of each source (sequence tags; sliding ladders, i.e. masses read as residue sums from any start or to any end of a "
                      "protein, instead of terminal ladders; precursor ladders only with precursor_ladders true) are characterized when their candidate score "
                      "(-log10 of the chance probability of their matches) exceeds that of the best decoy candidate of the same source in the same "
-                     "spectrum by 2.3 + log10 of the spectra searched + log10 of the sources searched (native_source_correction; at most max_protein_hits per source), and every such candidate's PrSM is reported, also without a "
+                     "spectrum by 2.3 + log10 of the spectra searched + log10 of the sources searched (native_source_correction; at most max_protein_hits per source; a source that found no decoy candidate in the spectrum gives none, the score alone being no evidence), and every such candidate's PrSM is reported, also without a "
                      "determined mass, one per protein (the better one); without native, each spectrum reports its best PrSM only. Gapped tags "
                      "are not used, with the raw spectra two more paths per candidate protein and extension mode are scored on them (the "
                      "next-ranked within one blind modification's penalty of the best), and at least one residual round of chimeric_rounds is searched (co-isolated "
@@ -667,7 +667,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "With native: log one line per spectrum, search round and source (sequence tags, sliding ladders, precursor ladders), "
                      "starting with 'NativeMargin' and tab-separated: scan, round (first or residual), source, candidates, best target score "
                      "(-1: no target candidate), best decoy score, whether a decoy candidate was found (0: its score is taken from the last "
-                     "ranked candidate, or 0), the candidates kept, the margin a candidate needs and the stricter margin of a sliding ladder "
+                     "ranked candidate of a truncated ranking; without that bound no candidate is kept and the score is 0), the candidates kept, the margin a candidate needs and the stricter margin of a sliding ladder "
                      "with an undetermined terminus. For checks of the decoy margin (targets and decoys beyond each other by the margin "
                      "in searches of null databases). The search and the output files are unchanged.",
                      {"advanced"});
@@ -2240,6 +2240,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   const std::vector<std::string> native_sources {"sequence tags", "sliding ladders", "precursor ladders"};
   std::vector<std::atomic<Size>> native_kept(native_sources.size());
   for (auto& k : native_kept) k = 0;
+  // candidates above the margin that are not kept because their source found no decoy candidate in the spectrum (nativeCut)
+  std::vector<std::atomic<Size>> native_no_decoy(native_sources.size());
+  for (auto& k : native_no_decoy) k = 0;
   // Target proteins (setTargetProteins): the entries of the proteins known to be in the sample. With them, @p margins gets, per kept
   // candidate, its score minus the best decoy's (DecoyMargin). In the target round (target_round, after the search), only the candidates of
   // target proteins are kept, whatever their margin: the proteins are known, and the margin says whether the spectrum alone would have
@@ -2296,8 +2299,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     }
     if (decoy_score >= 0) best_decoy = decoy_score;
     const bool decoy_found = best_decoy >= 0;
+    // Without a decoy candidate of the source in the spectrum there is no decoy score to stand above: the margin would be a threshold on
+    // the score alone, so no candidate is kept. A truncated ranking still bounds the decoys (none scored above its last candidate).
+    const bool no_decoy_bound = ! decoy_found && ! (truncated && ! cands.empty());
     if (best_decoy < 0) best_decoy = truncated && ! cands.empty() ? (double)score_of(cands.back()) : 0.0;
     const Size n = cands.size();
+    Size unsupported = 0;
     std::remove_reference_t<decltype(cands)> kept;
     std::string names;
     margins.clear();
@@ -2312,6 +2319,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       }
       if ((int)kept.size() >= max_protein_hits_ || score_of(c) < best_decoy + run_margin) break;
       if (is_decoy(c)) continue;
+      if (no_decoy_bound)
+      {
+        if (++unsupported >= (Size)max_protein_hits_) break;
+        continue;
+      }
       names += std::string(kept.empty() ? " " : ", ") + fasta_entry[protein_of(c)].identifier + " " + StringUtils::number(score_of(c), 1);
       margins.push_back((double)score_of(c) - best_decoy); // NativeMargin of every kept candidate; DecoyMargin with target proteins
       kept.push_back(std::move(c));
@@ -2322,8 +2334,10 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       return;
     }
     native_kept[source] += kept.size();
+    native_no_decoy[source] += unsupported;
     note += "; " + native_sources[source] + ": " + StringUtils::toStr(n) + " candidates, best decoy " + StringUtils::number(best_decoy, 1) + ", kept " +
             StringUtils::toStr(kept.size()) + names;
+    if (unsupported > 0) note += " (" + StringUtils::toStr(unsupported) + " above the margin not kept: no decoy candidate)";
     if (native_margin_report_)
     {
       note += '\x1f' + native_sources[source] + '\t' + StringUtils::toStr(n) + '\t' + StringUtils::number(best_target, 3) + '\t' +
@@ -3150,6 +3164,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         OPENMS_LOG_INFO << (k ? ", " : " ") << native_sources[k] << " " << (Size)native_kept[k];
       }
       OPENMS_LOG_INFO << " (" << dspecs.size() << " spectra)" << std::endl;
+      OPENMS_LOG_INFO << "Native candidates above the margin not kept, their source having found no decoy candidate in the spectrum:";
+      for (Size k = 0; k < native_sources.size(); k++)
+      {
+        OPENMS_LOG_INFO << (k ? ", " : " ") << native_sources[k] << " " << (Size)native_no_decoy[k];
+      }
+      OPENMS_LOG_INFO << std::endl;
       // the evidence per spectrum, for the few spectra of a native run
       for (Size d = 0; d < dspecs.size() && dspecs.size() <= 20; d++)
       {
