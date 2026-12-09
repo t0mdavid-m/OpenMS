@@ -238,6 +238,48 @@ public:
   /// neutral monoisotopic mass of the proteoform (residues + water + modifications); -1 for an unknown residue
   static double getProteoformMass(const std::string& sequence, const std::vector<Modification>& modifications);
 
+  /// average mass of a sequence (residues + water) minus its monoisotopic mass; NaN for an unknown residue. Converts a monoisotopic
+  /// proteoform mass to the average mass that an isolated native ion of unresolved isotopes is compared with.
+  static double averageMinusMonoMass(const std::string& sequence);
+
+  /// average mass of a sequence (residues + water); -1 for an unknown residue
+  static double getAverageMass(const std::string& sequence);
+
+  /// one protein of an isolated ion: its name and the average monomer masses it may have (e.g. with and without the initiator Met)
+  struct OPENMS_DLLAPI OligomerProtein
+  {
+    std::string name;
+    std::vector<std::pair<std::string, double>> masses; ///< (source, average mass)
+  };
+
+  /// a composition of an isolated ion: copies per protein (in the order of the proteins given), one mass per protein, at one charge
+  struct OPENMS_DLLAPI OligomerCandidate
+  {
+    std::vector<int> copies;
+    std::vector<int> variant;          ///< index into OligomerProtein::masses per protein (-1: no copy)
+    int charge = 0;
+    double ion_mass = 0;               ///< z * (m/z - proton), or the measured precursor mass
+    double composition_mass = 0;
+    double difference = 0;             ///< ion mass - composition mass
+  };
+
+  /**
+    @brief the compositions of an isolated ion from the proteins identified in its spectrum
+
+    Compositions: n copies of one protein (n up to the mass that charge 60 allows, n * M <= 60 * m/z) and, with several proteins, 0-4 copies
+    of each (at least two proteins present), each with every combination of the proteins' mass variants. Only (copies, charge) without a
+    common divisor count (k copies of a composition at k-fold charge are the same m/z; the smallest is kept). Ion mass = z * (m/z - proton).
+    @param inside_only false: per composition its best charge (smallest |difference|), all compositions, the best first; true: every
+           (composition, charge) whose composition m/z lies in the isolation window [m/z - @p lower, m/z + @p upper], one per (copies,
+           charge) with its best mass variants, the best first
+  */
+  static std::vector<OligomerCandidate> oligomerCandidates(const std::vector<OligomerProtein>& proteins, double isolation_mz, bool inside_only = false,
+                                                           double lower = 0, double upper = 0);
+
+  /// the share of decoy ions with exactly one composition inside the isolation window: the isolation m/z shifted by 200 fixed offsets
+  /// of +-5 to +-50 m/z (100 per side, evenly spaced), each with the same proteins and window as oligomerCandidates
+  static double oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper);
+
   /// -log10 P(X >= k) for X ~ Binomial(n, p), computed in log space and capped at max_score_
   static double binomialTailScore(int n, int k, double p);
 

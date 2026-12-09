@@ -142,6 +142,25 @@ protected:
                        false);
     setMinInt_("precursor_charge", 0);
 
+    registerStringOption_("oligomer", "<choice>", "false",
+                          "Interpret the mass of each spectrum's isolated ion by the proteins identified in it (native spectra of intact "
+                          "complexes). 'true': the rows of one scan are one ion; their proteins (by ProteinAccession, decoys left out unless only "
+                          "decoys are there) give the compositions: n copies of one protein (n * mass <= 60 x isolation m/z) and, with several "
+                          "proteins, 0-4 copies of each, at every charge 1-60 (only copy numbers and charge without a common divisor: k copies at "
+                          "k-fold charge are the same m/z). Ion mass = charge x (isolation m/z - 1.00728), compared with the average mass of the "
+                          "composition: a protein's determined ProteoformMass (made average with its sequence), else the database sequence from "
+                          "the reported start (1-60) to its end, else with and without the initiator Met, plus the row's modifications (column "
+                          "MassSource). The precursor charge in the file and any PrecursorMass are not used (an instrument's charge assignment is "
+                          "no evidence for a native complex); a FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass) is only written beside the result "
+                          "(MeasuredPrecursorMass, MeasuredPrecursorCharge). Needs the isolation target m/z and window of the spectrum (mzML "
+                          "isolation window, Thermo .raw). Written: OligomerComposition when exactly one composition lies inside the isolation "
+                          "window (its m/z between target - lower and target + upper offset), else 'undetermined' with the number inside "
+                          "(CompositionsInWindow); OligomerChance = the share of 200 decoy ions (isolation m/z shifted by +-5 to +-50 m/z, same "
+                          "proteins) with exactly one composition inside the window. The output is the best interpretation of the ion's mass with "
+                          "its chance, not a validated assignment; a monomer at charge z cannot be told from an n-mer at n x z by the m/z (the "
+                          "smallest is written). 'false': no oligomer columns (output as before).", false);
+    setValidStrings_("oligomer", {"true", "false"});
+
     registerSubsection_("algorithm", "Annotation algorithm parameters");
   }
 
@@ -213,6 +232,9 @@ protected:
   static constexpr const char* prsm_columns_ = "\tFAScore\tRawScore\tRawLLR\tRawMatchedFragments\tRawFragmentHypotheses\tRawChanceRate\tRawCoveredBonds"
                                                 "\tRawCoverage(%)\tRawCalibrationPPM\tRawInternalScore\tRawInternalMatched\tRawInternalHypotheses\tRawInternalChanceRate"
                                                 "\tRawAuthenticCleavages\tRawCoverageWithInternal(%)\tRawInternalChanceBonds\tRawInternalTagPieces\tRawInternalTol";
+  static constexpr const char* oligomer_columns_ = "\tOligomerComposition\tOligomerBest\tOligomerCharge\tIonMass\tCompositionMass\tMassDifference"
+                                                    "\tInsideWindow\tIsolationWindow\tCompositionsInWindow\tOligomerChance\tSecondComposition"
+                                                    "\tSecondDifference\tMassSource\tMeasuredPrecursorMass\tMeasuredPrecursorCharge";
   static constexpr const char* envelope_header_ = "PrSMIndex\tScan\tIonType\tLength\tBond\tCharge\tMonoMass\tMostAbundantMz\tMatchedPeaks"
                                                    "\tPredictedPeaks\tCosine\tPearson\tIntensity\tPPMError\tIntensityRank\tLocalDensity\tDecoyShift\tInternalFirst";
 
@@ -224,6 +246,7 @@ protected:
     std::string out_file = getStringOption_("out");
     std::string out_annotation_file = getStringOption_("out_annotation");
     const int fixed_precursor_charge = getIntOption_("precursor_charge");
+    const bool oligomer = getStringOption_("oligomer") == "true";
 
     Param algorithm_param = getParam_().copy("algorithm:", true);
     if ((double)algorithm_param.getValue("tol") < 0)
@@ -313,7 +336,7 @@ protected:
       // nothing to annotate: the raw file is not read
       std::ofstream out(out_file);
       if (! out) { throw Exception::UnableToCreateFile(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION, out_file); }
-      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << "\n";
+      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << (oligomer ? oligomer_columns_ : "") << "\n";
       if (! out_annotation_file.empty())
       {
         std::ofstream out_annotation(out_annotation_file);
@@ -533,13 +556,150 @@ protected:
     const double annotation_time = seconds_(time);
 
     //-------------------------------------------------------------
+    // oligomer inference: one isolated ion per scan, from the proteins of its rows
+    //-------------------------------------------------------------
+    std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(15, '\t') : std::string());
+    Size oligomer_spectra = 0, oligomer_written = 0, oligomer_no_window = 0;
+    if (oligomer)
+    {
+      const int col_accession = column("ProteinAccession");
+      const int col_proteoform_mass = column("ProteoformMass");
+      auto shortName = [](const std::string& accession) {
+        std::vector<std::string> parts;
+        StringUtils::split(accession, '|', parts);
+        return parts.size() > 2 ? parts[2] : accession;
+      };
+      // the average mass candidates of one row and their source
+      auto rowMasses = [&](Size r) {
+        std::vector<std::pair<std::string, double>> masses;
+        const auto& row = rows[r];
+        double mod_sum = 0;
+        for (const auto& m : prsms[r].modifications) mod_sum += m.mass;
+        const std::string mods = mod_sum != 0 ? " + modifications " + format_(std::round(mod_sum * 1000.0) / 1000.0) + " Da" : "";
+        const double proteoform_mass = toDouble_(field(row, col_proteoform_mass), -1);
+        const int start = toInt_(field(row, col_start), -1), end = toInt_(field(row, col_end), -1);
+        if (use_proforma)
+        {
+          const double m = FLASHAnnotatorAlgorithm::getAverageMass(prsms[r].sequence);
+          if (m > 0) masses.emplace_back("ProForma sequence" + mods, m + mod_sum);
+          return masses;
+        }
+        if (proteoform_mass > 0 && start > 0 && end > 0)
+        {
+          const double shift = FLASHAnnotatorAlgorithm::averageMinusMonoMass(prsms[r].sequence);
+          if (! std::isnan(shift)) masses.emplace_back("proteoform mass " + std::to_string(start) + "-" + std::to_string(end), proteoform_mass + shift);
+          return masses;
+        }
+        std::string db_sequence = StringUtils::trimmed(field(row, col_database));
+        if (db_sequence.empty()) db_sequence = prsms[r].sequence;
+        const int length = (int)db_sequence.size();
+        auto add = [&](int from) { // 1-based first residue, to the end of the database sequence
+          const double m = FLASHAnnotatorAlgorithm::getAverageMass(db_sequence.substr(from - 1));
+          if (m > 0) masses.emplace_back("sequence " + std::to_string(from) + "-" + std::to_string(length) + mods, m + mod_sum);
+        };
+        if (start >= 1 && start <= 60 && start <= length) add(start);
+        else if (length > 0)
+        {
+          add(1);
+          if (db_sequence[0] == 'M' && length > 1) add(2);
+        }
+        return masses;
+      };
+      std::map<int, std::vector<Size>> rows_of_scan;
+      for (Size r = 0; r < rows.size(); r++)
+      {
+        if (prsms[r].spectrum_index >= 0) rows_of_scan[toInt_(field(rows[r], col_scan), -1)].push_back(r);
+      }
+      for (const auto& [scan, members] : rows_of_scan)
+      {
+        oligomer_spectra++;
+        // the proteins: one per accession (a row with a determined proteoform mass first), decoys only if there is nothing else
+        std::vector<Size> chosen;
+        std::map<std::string, Size> by_accession;
+        for (int pass = 0; pass < 2 && by_accession.empty(); pass++)
+        {
+          for (Size r : members)
+          {
+            const std::string accession = col_accession >= 0 ? StringUtils::trimmed(field(rows[r], col_accession)) : "PrSM" + field(rows[r], col_index);
+            const bool decoy = accession.rfind("DECOY", 0) == 0;
+            if (pass == 0 && decoy) continue;
+            const auto it = by_accession.find(accession);
+            const bool determined = toDouble_(field(rows[r], col_proteoform_mass), -1) > 0;
+            if (it == by_accession.end()) by_accession[accession] = r;
+            else if (determined && toDouble_(field(rows[it->second], col_proteoform_mass), -1) <= 0) it->second = r;
+          }
+        }
+        std::vector<FLASHAnnotatorAlgorithm::OligomerProtein> proteins;
+        for (const auto& [accession, r] : by_accession)
+        {
+          FLASHAnnotatorAlgorithm::OligomerProtein p;
+          p.name = col_accession >= 0 ? shortName(accession) : accession;
+          p.masses = rowMasses(r);
+          if (! p.masses.empty()) proteins.push_back(p);
+        }
+        const auto& precursors = raw_spectra[prsms[members[0]].spectrum_index].getPrecursors();
+        if (proteins.empty() || precursors.empty()) continue;
+        const double mz = precursors[0].getMZ(), lower = precursors[0].getIsolationWindowLowerOffset(), upper = precursors[0].getIsolationWindowUpperOffset();
+        // the instrument's charge and any precursor mass are no evidence of the ion: charges are always enumerated from the isolation m/z.
+        // A FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass) is only written beside the result, for comparison.
+        double fd_mass = -1;
+        if (! use_proforma)
+        {
+          for (Size r : members) fd_mass = std::max(fd_mass, prsm_masses[r]);
+        }
+        const auto candidates = FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz);
+        if (candidates.empty()) continue;
+        const bool has_window = lower > 0 || upper > 0;
+        const auto inside = has_window ? FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz, true, lower, upper)
+                                       : std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate>();
+        const bool determined = inside.size() == 1;
+        if (! has_window) oligomer_no_window++;
+        oligomer_written += determined ? 1 : 0;
+        auto describe = [&](const FLASHAnnotatorAlgorithm::OligomerCandidate& c) {
+          std::string d;
+          for (Size i = 0; i < proteins.size(); i++)
+          {
+            if (c.copies[i] > 0) d += (d.empty() ? "" : " + ") + std::to_string(c.copies[i]) + " " + proteins[i].name;
+          }
+          return d;
+        };
+        // the determined composition, else the best by |difference|; the second: the best of another composition
+        const auto& best = determined ? inside[0] : candidates[0];
+        const FLASHAnnotatorAlgorithm::OligomerCandidate* second = nullptr;
+        for (const auto& c : candidates)
+        {
+          if (c.copies != best.copies) { second = &c; break; }
+        }
+        std::string sources;
+        for (Size i = 0; i < proteins.size(); i++)
+        {
+          if (best.copies[i] > 0) sources += (sources.empty() ? "" : "; ") + proteins[i].name + ": " + proteins[i].masses[best.variant[i]].first;
+        }
+        const double composition_mz = best.composition_mass / best.charge + 1.00728;
+        const bool best_inside = has_window && composition_mz >= mz - lower - 1e-9 && composition_mz <= mz + upper + 1e-9;
+        const double chance = has_window ? FLASHAnnotatorAlgorithm::oligomerChance(proteins, mz, lower, upper) : -1.0;
+        std::ostringstream ss;
+        ss << std::fixed << "\t" << (determined ? describe(best) : "undetermined") << "\t" << describe(best) << "\t" << best.charge << "\t" << std::setprecision(1)
+           << best.ion_mass << "\t" << best.composition_mass << "\t" << best.difference << "\t" << (has_window ? (best_inside ? "true" : "false") : "no window")
+           << "\t" << std::setprecision(2) << (has_window ? format_(mz - lower) + "-" + format_(mz + upper) : std::string("-")) << "\t"
+           << (has_window ? std::to_string(inside.size()) : std::string("-")) << "\t" << std::setprecision(3) << chance << "\t"
+           << (second ? describe(*second) + " z" + std::to_string(second->charge) : "") << "\t" << std::setprecision(1);
+        if (second) ss << second->difference;
+        ss << "\t" << sources << "\t";
+        if (fd_mass > 0) ss << std::setprecision(1) << fd_mass << "\t" << std::max(1L, std::lround(fd_mass / (mz - 1.00728)));
+        else ss << "\t";
+        for (Size r : members) oligomer_cells[r] = ss.str();
+      }
+    }
+
+    //-------------------------------------------------------------
     // output, in the input order
     //-------------------------------------------------------------
     time = std::chrono::steady_clock::now();
     {
       std::ofstream out(out_file);
       if (! out) { throw Exception::UnableToCreateFile(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION, out_file); }
-      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << "\n";
+      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << (oligomer ? oligomer_columns_ : "") << "\n";
       for (Size r = 0; r < rows.size(); r++)
       {
         const auto& res = results[r];
@@ -550,6 +710,7 @@ protected:
             << res.internal_tag_pieces_pro << "/" << res.internal_tag_pieces_other << "\t" << res.internal_tol_ppm;
         if (detection) out << "\t" << res.detected_ion_types;
         if (ion_types_auto) out << "\t" << row_ion_types[r];
+        if (oligomer) out << oligomer_cells[r];
         out << "\n";
       }
     }
@@ -588,6 +749,11 @@ protected:
                     << invalid_proforma << " with an invalid or unsupported ProForma string, " << (rows.size() - annotated - missing_scan - invalid_proforma)
                     << " with an unknown residue); accepted envelopes: " << envelopes << endl;
     OPENMS_LOG_INFO << "Spectra: " << read_count << " read, " << spectra.size() << " kept and annotated (" << profile_count << " centroided)" << endl;
+    if (oligomer)
+    {
+      OPENMS_LOG_INFO << "Oligomer: " << oligomer_spectra << " spectra, a composition written for " << oligomer_written << " (the one composition "
+                      << "inside the isolation window); " << oligomer_no_window << " without an isolation window" << endl;
+    }
     if (fixed_precursor_charge == 0)
     {
       OPENMS_LOG_INFO << "Precursor charge: " << charge_reasons[0] << " from the raw precursor, " << charge_reasons[1]
