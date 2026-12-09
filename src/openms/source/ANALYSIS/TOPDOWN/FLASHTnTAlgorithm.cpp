@@ -4671,8 +4671,8 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     // (native prototype, final_all/chimeric: 55% of the masses of chance PrSMs were the first proteoform's; 6% in the residual), so its
     // per-spectrum null is lower in the residual. Every spectrum with a PrSM is searched again, whether its best PrSM is a target or a
     // decoy, so that the residual PrSMs of targets and decoys come from the same procedure; they form an FDR class per round. Per round:
-    // - removed: the masses on the path of the spectrum's best PrSM of the last round (the extension's MatchedMassIndices; with
-    //   one PrSM per spectrum its only PrSM, else (native) the best by score, then a determined mass and termini, then coverage), each also up to
+    // - removed: the masses on the path of the spectrum's PrSM of the last round (the extension's MatchedMassIndices; with
+    //   one PrSM per spectrum its only PrSM; native: of every PrSM of the last round in the spectrum, since each is reported), each also up to
     //   chimeric_isotope_offsets isotope spacings away, and its proteoform mass, all within the spectrum's tolerance. They are removed from
     //   all masses of the spectrum, and the cap max_node_cntr_ is applied again to the rest, as to the input.
     // - searched: tags of the residual (a tag found before in the scan keeps its index; new tag sequences are looked up in the database),
@@ -4736,21 +4736,56 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           if (round > 1) all = std::move(last_all[d]);
           else if (! uncapped_masses[d].empty()) all = std::move(uncapped_masses[d]);
           else all.assign(last.begin(), last.end());
-          std::vector<double> centers; // the masses on the path of the best PrSM, and its proteoform mass
-          if (best_hit.metaValueExists(mi_matched_masses))
+          // the PrSMs whose masses are removed: the best PrSM of the spectrum; native: every PrSM of the last round in the spectrum (one per
+          // candidate protein is reported there, and each one's fragments would else stay in the residual and be searched again)
+          std::vector<Size> removed_of {(Size)best[d]};
+          if (native_)
           {
-            for (int i : best_hit.getMetaValue(mi_matched_masses).toIntList())
+            for (Size i = last_first; i < last_end; i++)
             {
-              if (i >= 0 && i < (int)last.size()) centers.push_back(last[i].getMonoMass());
+              if (i == (Size)best[d]) continue;
+              const auto it = spectrum_of_scan.find((int)proteoform_hits_[i].getMetaValue(mi_scan));
+              if (it != spectrum_of_scan.end() && it->second == d) removed_of.push_back(i);
             }
           }
-          const double proteoform_mass = best_hit.getMetaValue(mi_mass);
-          if (proteoform_mass > 0) centers.push_back(proteoform_mass);
+          // per PrSM: the masses on its path and its proteoform mass, each also chimeric_isotope_offsets isotope spacings away
+          auto removedMassesOf = [&](const ProteinHit& hit) {
+            std::vector<double> centers;
+            if (hit.metaValueExists(mi_matched_masses))
+            {
+              for (int i : hit.getMetaValue(mi_matched_masses).toIntList())
+              {
+                if (i >= 0 && i < (int)last.size()) centers.push_back(last[i].getMonoMass());
+              }
+            }
+            const double proteoform_mass = hit.getMetaValue(mi_mass);
+            if (proteoform_mass > 0) centers.push_back(proteoform_mass);
+            std::vector<double> masses;
+            masses.reserve(centers.size() * (2 * chimeric_isotope_offsets + 1));
+            for (double c : centers)
+            {
+              for (int k = -chimeric_isotope_offsets; k <= chimeric_isotope_offsets; k++) masses.push_back(c + k * isotope_spacing);
+            }
+            std::sort(masses.begin(), masses.end());
+            return masses;
+          };
+          auto removedFrom = [&](const std::vector<double>& masses) { // the number of the spectrum's masses within the tolerance of one of them
+            Size n = 0;
+            for (const auto& pg : all)
+            {
+              const double m = pg.getMonoMass(), margin = spectrum_tols[d] * 1e-6 * m;
+              const auto it = std::lower_bound(masses.begin(), masses.end(), m - margin);
+              if (it != masses.end() && *it <= m + margin) n++;
+            }
+            return n;
+          };
           std::vector<double> removed_masses;
-          removed_masses.reserve(centers.size() * (2 * chimeric_isotope_offsets + 1));
-          for (double c : centers)
+          std::string removed_log;
+          for (Size i : removed_of)
           {
-            for (int k = -chimeric_isotope_offsets; k <= chimeric_isotope_offsets; k++) removed_masses.push_back(c + k * isotope_spacing);
+            const std::vector<double> masses = removedMassesOf(proteoform_hits_[i]);
+            if (native_) removed_log += " " + std::string(proteoform_hits_[i].getAccession()) + "=" + std::to_string(removedFrom(masses));
+            removed_masses.insert(removed_masses.end(), masses.begin(), masses.end());
           }
           std::sort(removed_masses.begin(), removed_masses.end());
           std::vector<PeakGroup> kept;
@@ -4764,6 +4799,11 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           }
           removed_count[d] += all.size() - kept.size();
           removed_total += all.size() - kept.size();
+          if (native_)
+          {
+            OPENMS_LOG_INFO << "Residual round " << round << ", scan " << dspecs[d].getScanNumber() << ": " << all.size() - kept.size() << " of "
+                            << all.size() << " masses removed for " << removed_of.size() << " PrSMs (per PrSM, the best first:" << removed_log << ")" << std::endl;
+          }
           // the protein of the best PrSM and its target-decoy partner are not proposed again in this spectrum; in native mode, where every
           // kept candidate's PrSM is reported, none of the proteins reported in the spectrum (one PrSM per protein)
           std::vector<Size> reported {(Size)(int)best_hit.getMetaValue(mi_fasta_index)};
