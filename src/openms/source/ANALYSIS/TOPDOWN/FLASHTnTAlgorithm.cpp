@@ -680,9 +680,10 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "decoy precursors. With true, spectra whose PrSM took its mass from MS1 are searched again with the decoy precursor mass of "
                      "their isolation window instead (with a raw mzML as -in, FLASHTnT has FLASHDeconv make them; a deconvolved mzML must come "
                      "from FLASHDeconv -FD:precursor_FDR true). When that search gives a PrSM reporting the decoy mass, the decoy precursor "
-                     "wins if its precursor score (FLASHDeconv's Qscore) is higher than the precursor's; the winning decoy PrSM replaces the "
-                     "spectrum's MS1-based PrSMs of its blind-modification group and counts as a decoy in the FDR, at the proteoform level only "
-                     "against proteoforms whose mass came from MS1. PrSMs with masses from fragment pairs or without a mass are not affected.");
+                     "wins if its precursor score (FLASHDeconv's Qscore) is higher than the precursor's; the spectrum then reports the winning decoy "
+                     "PrSM alone, which counts as a decoy in the FDR, at the proteoform level only against proteoforms whose mass came from MS1 "
+                     "(of its blind-modification group). Spectra the decoy precursor does not win keep their PrSMs; decoy precursor PrSMs do not "
+                     "enter the choice of a spectrum's PrSM.");
   defaults_.setValidStrings("precursor_FDR", {"true", "false"});
   defaults_.setValue("chimeric_rounds", 0,
                      "Residual search of chimeric spectra: rounds after the first search (0: off). In each round, every spectrum with a PrSM (target or "
@@ -3305,13 +3306,17 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // The q-values for the choice of a spectrum's PrSM (keepBestPerSpectrum_), per PrSM of @p hits: the PrSMs of each FDR class are counted
   // against the decoys of that class, with the best PrSM of the class per spectrum (targets and decoys compete), before any PrSM is
   // chosen. A PrSM that is not the best of its class in its spectrum, or is in no class, gets infinity. Without decoys every q-value is 0.
+  // Decoy precursor PrSMs are not counted and get infinity: a spectrum that a decoy precursor won reports it alone (above), and counted
+  // as decoys of the MS1-mass classes they raised those classes' choice q-values, so that a spectrum's PrSM with an MS1 mass lost to a
+  // PrSM without a mass of another protein (B. theta entrapment of the Eclip lysates with -precursor_FDR: per run 190-300 spectra with a
+  // q = 0 target without decoy precursors reported another protein with them).
   auto choiceQvalues = [&](const std::vector<ProteinHit>& hits) {
     std::vector<double> q(hits.size(), std::numeric_limits<double>::infinity());
     std::map<std::pair<int, int>, Size> best_of_class; // (class, scan)
     for (Size i = 0; i < hits.size(); i++)
     {
       const int c = fdrClassOf(hits[i]);
-      if (c < 0) continue;
+      if (c < 0 || hits[i].metaValueExists("DecoyPrecursor")) continue;
       const auto [it, fresh] = best_of_class.try_emplace({c, (int)hits[i].getMetaValue(tntKey("Scan"))}, i);
       if (! fresh && isBetterPrSM(hits[i], hits[it->second])) it->second = i;
     }
@@ -4227,7 +4232,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         // Qscore, the score its own FDR compares target and decoy masses with) is higher than the precursor's. The fragments cannot decide
         // the mass: a related or wrong mass explains nearly the same ladders, only the MS1 signal tells them apart. Inputs from FLASHDeconv
         // versions that do not write the decoy precursor's score fall back to the fragment score (the higher PrSM score wins).
-        // The competition is held per blind group (no blind modification, or one or more): a decoy PrSM replaces only the spectrum's
+        // The competition is held per blind group (no blind modification, or one or more): a decoy PrSM is tested against the spectrum's
         // MS1-based PrSMs of its own group, and counts against the proteoforms of that group (the proteoform FDR below). A decoy mass that
         // fits a sequence only with a blind modification says nothing against a PrSM that matches the unmodified sequence mass, and the other
         // way round (the three lysates with decoy precursors and the MS1 noise decoy weight: of the proteoforms lost against the MS2 weight,
@@ -4273,11 +4278,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
           }
           if (! wins[0] && ! wins[1] && ! wins[2]) continue;
           decoy_wins++;
+          // the spectrum then reports the decoy precursor PrSM alone: its other PrSMs (those without a mass, and the MS1-based ones of a
+          // group the decoy did not win) would otherwise take the spectrum from the decoy in the choice below and hand it to another
+          // protein that the decoy precursor did not test (Eclip lysates with the B. theta entrapment: 162-186 decoy wins per run, of
+          // which 123-139 decoy precursor PrSMs were reported; the entrapment proteoforms that only the decoy precursor run reported came
+          // from such spectra)
           std::vector<ProteinHit> kept;
-          for (auto& h : spec_proteoforms[d])
-          {
-            if (! ms1Based(h) || ! wins[blindGroup(h)]) kept.push_back(std::move(h));
-          }
           for (auto& h : decoy_proteoforms[d])
           {
             const int g = blindGroup(h);
