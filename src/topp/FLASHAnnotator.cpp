@@ -154,10 +154,11 @@ protected:
                           "no evidence for a native complex); a FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass) is only written beside the result "
                           "(MeasuredPrecursorMass, MeasuredPrecursorCharge). Needs the isolation target m/z and window of the spectrum (mzML "
                           "isolation window, Thermo .raw). A stoichiometry is inside when its m/z lies between target - lower and target + upper "
-                          "offset; CompositionsInWindow gives their number and is the column to check. OligomerComposition: with exactly one "
-                          "inside, that stoichiometry; with several, all of them as 'composition zCharge (difference in Da)', closest in mass "
-                          "first, separated by ';' (the window does not tell them apart: the mass alone leaves the ion ambiguous); with none, "
-                          "'undetermined'. OligomerBest and the columns after it describe the stoichiometry inside closest in mass, or with none "
+                          "offset; CompositionsInWindow gives their number (always written with a window) and is the column to check. "
+                          "OligomerComposition: with exactly one inside, that stoichiometry; with 2-50, all of them as 'composition zCharge "
+                          "(difference in Da)', closest in mass first, separated by ';' (the window does not tell them apart: the mass alone "
+                          "leaves the ion ambiguous); with more than 50, no list but 'window too wide to screen' (the number stays in "
+                          "CompositionsInWindow); with none, 'undetermined'. OligomerBest and the columns after it describe the stoichiometry inside closest in mass, or with none "
                           "inside the closest of all. OligomerChance = the share of 200 decoy ions (isolation m/z shifted by +-5 to +-50 m/z, same "
                           "proteins) with exactly one stoichiometry inside the window, i.e. the chance of a single stoichiometry; it is no chance "
                           "for a list of several. The output is the best interpretation of the ion's mass with its chance, not a validated "
@@ -563,7 +564,9 @@ protected:
     // oligomer inference: one isolated ion per scan, from the proteins of its rows
     //-------------------------------------------------------------
     std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(15, '\t') : std::string());
-    Size oligomer_spectra = 0, oligomer_written = 0, oligomer_several = 0, oligomer_no_window = 0;
+    Size oligomer_spectra = 0, oligomer_written = 0, oligomer_several = 0, oligomer_too_wide = 0, oligomer_no_window = 0;
+    // more stoichiometries inside the window than this: the window is too wide to screen, no list is written
+    constexpr Size max_listed_stoichiometries = 50;
     if (oligomer)
     {
       const int col_accession = column("ProteinAccession");
@@ -670,9 +673,15 @@ protected:
         // the stoichiometry inside the window closest in mass (the only one if determined), else the best by |difference|; the second: the
         // best of another composition
         const auto& best = ! inside.empty() ? inside[0] : candidates[0];
-        // several inside: all of them, by |ion mass - composition mass| (inside is sorted so), with charge and difference
+        // several inside (up to max_listed_stoichiometries): all of them, by |ion mass - composition mass| (inside is sorted so), with charge
+        // and difference; more: no list, the window is too wide to screen
         std::string several;
-        if (inside.size() > 1)
+        if (inside.size() > max_listed_stoichiometries)
+        {
+          several = "window too wide to screen";
+          oligomer_too_wide++;
+        }
+        else if (inside.size() > 1)
         {
           std::ostringstream all;
           all << std::fixed << std::setprecision(1);
@@ -770,7 +779,8 @@ protected:
     if (oligomer)
     {
       OPENMS_LOG_INFO << "Oligomer: " << oligomer_spectra << " spectra, one stoichiometry inside the isolation window for " << oligomer_written
-                      << ", several (all written, with their number in CompositionsInWindow) for " << oligomer_several << "; "
+                      << ", 2-" << max_listed_stoichiometries << " (all written, with their number in CompositionsInWindow) for " << oligomer_several
+                      << ", more (window too wide to screen, no list) for " << oligomer_too_wide << "; "
                       << oligomer_no_window << " without an isolation window" << endl;
     }
     if (fixed_precursor_charge == 0)
