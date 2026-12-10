@@ -389,7 +389,10 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "(always searched, also without a penalty), gives TopPIC's default N-terminal forms (NONE, NME, NME_ACETYLATION, "
                      "M_ACETYLATION). 'Gln->pyro-Glu (Protein N-term Q)', the pyroglutamate of a protein N-terminal Gln (antibody heavy chains, "
                      "secreted proteins; in a PEFF database also at the start of a mature form), with the variable modification penalty. "
-                     "'Acetyl (N-term)' is the acetylation of any proteoform N-terminus, with the variable modification penalty.");
+                     "'Acetyl (N-term)' is the acetylation of any proteoform N-terminus, with the variable modification penalty. For "
+                     "disulfide bonds without known positions, use the line 'Disulfide,-2.01565,CC,any' in ex:var_mod_file (one modification "
+                     "on two Cys) rather than 'Dehydro (C)' here: 'Dehydro (C)' is placed on single Cys, so a lone -1.008 Da can absorb a "
+                     "1 Da mass error. Known bonds: a PEFF database (\\DisulfideBond).");
 
   defaults_.setValue("max_var_mod_count", 3, "Maximum number of variable modifications per proteoform.");
   defaults_.setValue("max_blind_mod_count", 1,
