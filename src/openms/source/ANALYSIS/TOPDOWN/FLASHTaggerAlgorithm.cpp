@@ -291,6 +291,29 @@ FLASHTaggerAlgorithm& FLASHTaggerAlgorithm::operator=(const FLASHTaggerAlgorithm
   return *this;
 }
 
+MassLadderAlgorithm& FLASHTaggerAlgorithm::getMassLadders()
+{
+  if (mass_ladders_ == nullptr) mass_ladders_ = std::make_unique<MassLadderAlgorithm>();
+  return *mass_ladders_;
+}
+
+MassLadderAlgorithm* FLASHTaggerAlgorithm::getReverseMassLadders()
+{
+  return reverse_mass_ladders_.get();
+}
+
+MassLadderAlgorithm& FLASHTaggerAlgorithm::createReverseMassLadders()
+{
+  reverse_mass_ladders_ = std::make_unique<MassLadderAlgorithm>();
+  return *reverse_mass_ladders_;
+}
+
+FLASHGappedTaggerAlgorithm& FLASHTaggerAlgorithm::getGappedTagger()
+{
+  if (gapped_tagger_ == nullptr) gapped_tagger_ = std::make_unique<FLASHGappedTaggerAlgorithm>();
+  return *gapped_tagger_;
+}
+
 void FLASHTaggerAlgorithm::setDefaultParams_()
 {
 //  defaults_.setValue("max_count", 400,

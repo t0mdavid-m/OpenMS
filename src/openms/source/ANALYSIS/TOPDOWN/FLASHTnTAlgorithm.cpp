@@ -2065,8 +2065,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
              mi_pl_isotope = registry.registerName("PrecursorLadderIsotope"), mi_entry_of_kept = registry.registerName("EntryOfKeptProtein"),
              mi_description = registry.registerName("Description"), mi_margin = registry.registerName("DecoyMargin"),
              mi_native_margin = registry.registerName("NativeMargin");
+  // FLASHTagger owns every candidate source of the search: the sequence tags (tagged per spectrum by FLASHTaggerAlgorithm::run), and
+  // the database indexes of the gapped tags and the mass ladders below, which this instance holds for the whole search. The cascade
+  // (which source is searched for which spectrum, and in which order) stays here.
+  FLASHTaggerAlgorithm candidate_tagger;
   // gapped tags (only for spectra in which no sequence tag proposes a protein); their tags are kept per spectrum until appended to tags_
-  FLASHGappedTaggerAlgorithm gapped_tagger;
+  FLASHGappedTaggerAlgorithm& gapped_tagger = candidate_tagger.getGappedTagger();
   lap();
   if (gapped_mode_ != "off")
   {
@@ -2114,7 +2118,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   const int native_source_count = 2 + (use_precursor_ladders ? 1 : 0);
   const double source_margin = native_source_correction_ ? std::log10((double)native_source_count) : 0.0;
   const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1)) + source_margin;
-  MassLadderAlgorithm mass_ladders;
+  MassLadderAlgorithm& mass_ladders = candidate_tagger.getMassLadders();
   mass_ladders.setSlidingSingleSeries(sliding_single_series_);
   // the sliding ladders of native mode read the runs of standard residues of the precursor ladders
   lap();
@@ -2197,7 +2201,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     for (double v : ladder_decoy_shifts) listed += " " + StringUtils::number(v, 6);
     OPENMS_LOG_INFO << "Native: sliding-ladder decoys are the spectrum's masses moved by " << ladder_decoy_shifts.size() << " shifts (Da):" << listed << std::endl;
   }
-  std::unique_ptr<MassLadderAlgorithm> reverse_ladders;
+  MassLadderAlgorithm* reverse_ladders = nullptr; // FLASHTagger's reversed-sequence ladders, when created
   if (native_rule && native_ladder_decoys_ == 1)
   {
     std::vector<std::string> reversed_seqs;
@@ -2208,7 +2212,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       if (r.size() > 3) std::reverse(r.begin() + 2, r.end());
       reversed_seqs.push_back(std::move(r));
     }
-    reverse_ladders = std::make_unique<MassLadderAlgorithm>();
+    reverse_ladders = &candidate_tagger.createReverseMassLadders();
     reverse_ladders->setSlidingSingleSeries(sliding_single_series_);
     reverse_ladders->buildIndex(reversed_seqs, param_.getValue("ion_type").toStringVector(), false, true, nullptr, terminal_mods, max_var_mod_count);
     OPENMS_LOG_INFO << "Native: sliding-ladder decoys are " << reversed_seqs.size() << " reversed target sequences (first two residues kept)" << std::endl;
