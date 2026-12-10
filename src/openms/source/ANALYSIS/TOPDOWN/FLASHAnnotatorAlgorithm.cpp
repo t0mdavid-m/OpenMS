@@ -629,8 +629,8 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
     if (p.masses.empty()) return out;
   }
   const double max_mass = oligomer_max_charge * unit + unit / 2;
-  // inside_only: (copies, charge) -> its candidate with the smallest |difference|
-  std::map<std::pair<std::vector<int>, int>, OligomerCandidate> inside;
+  // inside_only: stoichiometry (copies) -> its candidate with the smallest |difference| over all charges and mass variants inside the window
+  std::map<std::vector<int>, OligomerCandidate> inside;
   auto add = [&](const std::vector<int>& copies, const std::vector<int>& variant, double mass) {
     if (mass <= 0 || mass > max_mass + unit) return;
     int g = 0;
@@ -650,9 +650,8 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
         const double composition_mz = mass / z;
         if (composition_mz < unit - lower - 1e-9 || composition_mz > unit + upper + 1e-9) continue;
         const auto c = make(z);
-        const auto key = std::make_pair(copies, z);
-        const auto it = inside.find(key);
-        if (it == inside.end() || std::fabs(c.difference) < std::fabs(it->second.difference)) inside[key] = c;
+        const auto it = inside.find(copies);
+        if (it == inside.end() || std::fabs(c.difference) < std::fabs(it->second.difference)) inside[copies] = c;
       }
       return;
     }

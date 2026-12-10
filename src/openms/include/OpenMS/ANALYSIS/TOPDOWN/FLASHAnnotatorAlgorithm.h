@@ -270,13 +270,13 @@ public:
     of each (at least two proteins present), each with every combination of the proteins' mass variants. Only (copies, charge) without a
     common divisor count (k copies of a composition at k-fold charge are the same m/z; the smallest is kept). Ion mass = z * (m/z - proton).
     @param inside_only false: per composition its best charge (smallest |difference|), all compositions, the best first; true: every
-           (composition, charge) whose composition m/z lies in the isolation window [m/z - @p lower, m/z + @p upper], one per (copies,
-           charge) with its best mass variants, the best first
+           distinct composition (copies) with at least one charge at which its m/z lies in the isolation window [m/z - @p lower,
+           m/z + @p upper], once, with the charge and mass variants of the smallest |difference| inside, the best first
   */
   static std::vector<OligomerCandidate> oligomerCandidates(const std::vector<OligomerProtein>& proteins, double isolation_mz, bool inside_only = false,
                                                            double lower = 0, double upper = 0);
 
-  /// the share of decoy ions with exactly one composition inside the isolation window: the isolation m/z shifted by 200 fixed offsets
+  /// the share of decoy ions with exactly one distinct composition inside the isolation window (several charges of it count once): the isolation m/z shifted by 200 fixed offsets
   /// of +-5 to +-50 m/z (100 per side, evenly spaced), each with the same proteins and window as oligomerCandidates
   static double oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper);
 
