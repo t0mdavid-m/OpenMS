@@ -682,7 +682,7 @@ double FLASHAnnotatorAlgorithm::averageMinusMonoMass(const std::string& sequence
 
 std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm::oligomerCandidates(const std::vector<OligomerProtein>& proteins,
                                                                                                     double isolation_mz, bool inside_only,
-                                                                                                    double lower, double upper)
+                                                                                                    double lower, double upper, int charge)
 {
   std::vector<OligomerCandidate> out;
   const double unit = isolation_mz - oligomer_proton;
@@ -706,16 +706,23 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
     if (inside_only)
     {
       // the composition's m/z mass / z + proton within [m/z - lower, m/z + upper]
-      const int z_low = std::max(1, (int)std::floor(mass / (unit + upper))), z_high = std::min(oligomer_max_charge, (int)std::ceil(mass / std::max(1e-9, unit - lower)));
+      // a given charge: only that one, and no common-divisor rule (k copies at k-fold charge are not tested, so they are another ion)
+      const int z_low = charge > 0 ? charge : std::max(1, (int)std::floor(mass / (unit + upper)));
+      const int z_high = charge > 0 ? charge : std::min(oligomer_max_charge, (int)std::ceil(mass / std::max(1e-9, unit - lower)));
       for (int z = z_low; z <= z_high; z++)
       {
-        if (std::gcd(g, z) != 1) continue;
+        if (charge <= 0 && std::gcd(g, z) != 1) continue;
         const double composition_mz = mass / z;
         if (composition_mz < unit - lower - 1e-9 || composition_mz > unit + upper + 1e-9) continue;
         const auto c = make(z);
         const auto it = inside.find(copies);
         if (it == inside.end() || std::fabs(c.difference) < std::fabs(it->second.difference)) inside[copies] = c;
       }
+      return;
+    }
+    if (charge > 0)
+    {
+      out.push_back(make(charge));
       return;
     }
     const int z0 = (int)std::lround(mass / unit);
@@ -738,7 +745,7 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
   return out;
 }
 
-double FLASHAnnotatorAlgorithm::oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper)
+double FLASHAnnotatorAlgorithm::oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper, int charge)
 {
   int one = 0;
   for (int side = -1; side <= 1; side += 2)
@@ -746,7 +753,7 @@ double FLASHAnnotatorAlgorithm::oligomerChance(const std::vector<OligomerProtein
     for (int i = 0; i < 100; i++)
     {
       const double offset = side * (5.0 + 45.0 * (i + 0.5) / 100.0);
-      if (oligomerCandidates(proteins, isolation_mz + offset, true, lower, upper).size() == 1) one++;
+      if (oligomerCandidates(proteins, isolation_mz + offset, true, lower, upper, charge).size() == 1) one++;
     }
   }
   return one / 200.0;
