@@ -149,6 +149,12 @@ inline int FLASHTaggerAlgorithm::getIndex_(Size vertex) const
          / (max_tag_length_ + 1);
 }
 
+inline int FLASHTaggerAlgorithm::getLevel_(Size vertex) const
+{
+  return ((((int)vertex / (max_path_score_ - min_path_score_ + 1)) / (max_gap_count_ + 1)) / ((consider_diff_ion_jumps_ ? 1 : 0) + 1))
+         % (max_tag_length_ + 1);
+}
+
 void FLASHTaggerAlgorithm::constructDAG_(FLASHHelperClasses::DAG& dag,
                                          const std::vector<double>& mzs,
                                          const std::vector<int>& scores,
@@ -497,7 +503,10 @@ void FLASHTaggerAlgorithm::updateTagSet_(std::set<FLASHHelperClasses::Tag>& tag_
     int i1 = getIndex_(path[j - 1]); // c term side
     int i2 = getIndex_(path[j]);     // n term side
 
-    if (edge_aa_map_.find(i1) != edge_aa_map_.end() && edge_aa_map_[i1].find(i2) != edge_aa_map_[i1].end())
+    // a residue (or gap) edge lowers the level by one. The sink edge from the largest mass to a tag end keeps the level, so it is
+    // not decoded even if the two masses happen to differ by a residue mass.
+    if (getLevel_(path[j - 1]) == getLevel_(path[j]) + 1 && edge_aa_map_.find(i1) != edge_aa_map_.end()
+        && edge_aa_map_[i1].find(i2) != edge_aa_map_[i1].end())
     {
       auto& edge_aa = edge_aa_map_[i1];
       std::vector<std::string> tmp_seqs;

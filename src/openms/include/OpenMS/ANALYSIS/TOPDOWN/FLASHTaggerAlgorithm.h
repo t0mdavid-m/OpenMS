@@ -220,6 +220,8 @@ private:
   void updateEdgeMasses_();
   Size getVertex_(int index, int path_score, int level, int iso_level, int gap_level) const;
   int getIndex_(Size vertex) const;
+  /// tag length (level) of a vertex; a residue or gap edge goes from level l + 1 to level l, a sink edge stays at one level
+  int getLevel_(Size vertex) const;
 
   static void getScoreAndMatchCount_(const std::vector<int>& spec_vec,
                               const std::unordered_set<int>& pro_vec,
