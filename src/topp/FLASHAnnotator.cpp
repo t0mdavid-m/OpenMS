@@ -36,8 +36,9 @@ using namespace std;
 
   PrSMs of other tools are read as ProForma 2.0 strings: a tsv file with the columns Scan and ProForma (and optionally
   PrecursorMass) and no ProteinSequence column. Modifications are given by name, accession, formula or mass, on residues, ranges or
-  termini; one at an unknown position spans the sequence and a labile one is left out of the fragments (see ProForma for what is
-  supported). All other columns are written unchanged.
+  termini. A labile modification ({...}) and one at an unknown position ([...]?) are left out of the fragments, which are
+  annotated without them (fragments that hold the unknown site then do not match), and counted in the mass of the ion for the
+  -oligomer screen (see ProForma for what is supported). All other columns are written unchanged.
 
   For each PrSM of a FLASHTnT PrSM file (-out_prsm of FLASHTnT), the theoretical isotope envelope of every terminal
   fragment of the reported proteoform is placed at every plausible charge on the centroided raw MS2 spectrum (profile
@@ -106,7 +107,11 @@ protected:
                           "Recognised by the .raw extension; mzML and Bruker .d inputs ignore the option. The default gives the same results as before.", false);
     setValidStrings_("raw_spectra", {"centroid", "profile"});
 
-    registerInputFile_("in_prsm", "<file>", "", "Input PrSM tsv file: -out_prsm of FLASHTnT, or any tsv with the columns Scan and ProForma (optionally PrecursorMass).", true);
+    registerInputFile_("in_prsm", "<file>", "", "Input PrSM tsv file: -out_prsm of FLASHTnT, or any tsv with the columns Scan and ProForma (optionally PrecursorMass; recognised "
+                       "as ProForma when there is no ProteinSequence column). A labile modification ({...}) or one at an unknown position "
+                       "([...]?) is not put on the fragments, which are annotated without it (fragments that hold the unknown site do not match), "
+                       "and is added to the mass of the ion for -oligomer; give a modification on its residue or terminus to have it on the "
+                       "fragments.", true);
     setValidFormats_("in_prsm", ListUtils::create<std::string>("tsv"));
 
     registerOutputFile_("out", "<file>", "", "Output PrSM tsv file: the input rows followed by the raw annotation columns.", true);
@@ -424,6 +429,9 @@ protected:
     std::vector<double> prsm_masses(rows.size(), -1.0);
     // a precursor charge given by the user per scan (PrecursorCharge of a ProForma tsv): wins over -precursor_charge
     std::vector<int> prsm_charges(rows.size(), 0);
+    // per PrSM of a ProForma tsv: the summed masses of its labile and of its unknown-position modifications, not on the fragments (their
+    // site is not on the sequence, or not known) but in the mass of the ion (-oligomer)
+    std::vector<double> prsm_labile_mass(rows.size(), 0.0), prsm_unknown_mass(rows.size(), 0.0);
     double max_prsm_mass = 0;
     int missing_scan = 0, invalid_proforma = 0;
     for (Size r = 0; r < rows.size(); r++)
@@ -432,8 +440,10 @@ protected:
       auto& prsm = prsms[r];
       if (use_proforma)
       {
-        // a ProForma proteoform: both termini known; a terminal modification sits on the terminal residue, one at an unknown position
-        // spans the sequence, and a labile one is not on the fragments
+        // a ProForma proteoform: both termini known; a terminal modification sits on the terminal residue. A labile one and one at an
+        // unknown position are not on the fragments: a labile one leaves in the fragmentation, and the site of an unknown-position one is
+        // not known, so that every terminal fragment would split its range (all residues) and none could be annotated; the fragments are
+        // annotated without it, those on its side of the site do not match. Both count in the mass of the ion (rowMasses).
         try
         {
           using Site = FLASHHelperClasses::ProFormaModification::Site;
@@ -446,7 +456,16 @@ protected:
           {
             FLASHAnnotatorAlgorithm::Modification mod;
             mod.mass = m.mass;
-            if (m.site == Site::LABILE) continue;
+            if (m.site == Site::LABILE)
+            {
+              prsm_labile_mass[r] += m.mass;
+              continue;
+            }
+            if (m.site == Site::UNKNOWN)
+            {
+              prsm_unknown_mass[r] += m.mass;
+              continue;
+            }
             if (m.site == Site::RESIDUE)
             {
               mod.start = m.start;
@@ -502,7 +521,8 @@ protected:
       const double mass = toDouble_(field(row, col_precursor_mass), -1);
       prsm_masses[r] = mass;
       if (use_proforma && col_precursor_charge >= 0) prsm_charges[r] = std::max(0, toInt_(field(row, col_precursor_charge), 0));
-      max_prsm_mass = std::max({max_prsm_mass, mass, FLASHAnnotatorAlgorithm::getProteoformMass(prsm.sequence, prsm.modifications)});
+      max_prsm_mass = std::max({max_prsm_mass, mass,
+                                FLASHAnnotatorAlgorithm::getProteoformMass(prsm.sequence, prsm.modifications) + std::max(0.0, prsm_labile_mass[r] + prsm_unknown_mass[r])});
 
       const auto it = scan_to_slot.find(toInt_(field(row, col_scan), -1));
       if (it == scan_to_slot.end())
@@ -626,7 +646,11 @@ protected:
         if (use_proforma)
         {
           const double m = FLASHAnnotatorAlgorithm::getAverageMass(prsms[r].sequence);
-          if (m > 0) masses.emplace_back("ProForma sequence" + mods, m + mod_sum);
+          // the labile and the unknown-position modifications are on the ion, though not on the fragments
+          std::string unplaced;
+          if (prsm_unknown_mass[r] != 0) unplaced += " + unknown position " + format_(std::round(prsm_unknown_mass[r] * 1000.0) / 1000.0) + " Da";
+          if (prsm_labile_mass[r] != 0) unplaced += " + labile " + format_(std::round(prsm_labile_mass[r] * 1000.0) / 1000.0) + " Da";
+          if (m > 0) masses.emplace_back("ProForma sequence" + mods + unplaced, m + mod_sum + prsm_unknown_mass[r] + prsm_labile_mass[r]);
           return masses;
         }
         if (proteoform_mass > 0 && start > 0 && end > 0)
