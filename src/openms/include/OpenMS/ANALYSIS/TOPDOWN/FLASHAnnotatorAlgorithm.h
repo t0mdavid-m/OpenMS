@@ -280,6 +280,18 @@ public:
   /// of +-5 to +-50 m/z (100 per side, evenly spaced), each with the same proteins and window as oligomerCandidates
   static double oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper);
 
+  /**
+    @brief the compositions of an isolated ion of known mass: every distinct composition (copies, as in oligomerCandidates) whose mass lies
+    within @p tolerance Da of @p ion_mass, once, with the mass variants closest to it, the closest first. No charge is enumerated and no
+    isolation window is used; charge is the one at which the composition's m/z is closest to @p isolation_mz (0 if not given), for output only.
+  */
+  static std::vector<OligomerCandidate> oligomerCandidatesByMass(const std::vector<OligomerProtein>& proteins, double ion_mass, double tolerance,
+                                                                 double isolation_mz = 0);
+
+  /// the share of 200 decoy ion masses with exactly one distinct composition within @p tolerance: @p ion_mass shifted to either side by
+  /// max(2 x tolerance, 0.1% of the mass) plus 0-1% of the mass (100 per side, evenly spaced), same proteins
+  static double oligomerChanceByMass(const std::vector<OligomerProtein>& proteins, double ion_mass, double tolerance);
+
   /// -log10 P(X >= k) for X ~ Binomial(n, p), computed in log space and capped at max_score_
   static double binomialTailScore(int n, int k, double p);
 

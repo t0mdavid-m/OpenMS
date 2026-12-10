@@ -150,9 +150,11 @@ protected:
                           "k-fold charge are the same m/z). Ion mass = charge x (isolation m/z - 1.00728), compared with the average mass of the "
                           "composition: a protein's determined ProteoformMass (made average with its sequence), else the database sequence from "
                           "the reported start (1-60) to its end, else with and without the initiator Met, plus the row's modifications (column "
-                          "MassSource). The precursor charge in the file and any PrecursorMass are not used (an instrument's charge assignment is "
-                          "no evidence for a native complex); a FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass) is only written beside the result "
-                          "(MeasuredPrecursorMass, MeasuredPrecursorCharge). Needs the isolation target m/z and window of the spectrum (mzML "
+                          "MassSource). The precursor charge in the file is not used (an instrument's charge assignment is no evidence for a native "
+                          "complex), and neither is a FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass, inferred): it is only written beside the "
+                          "result (MeasuredPrecursorMass, MeasuredPrecursorCharge). With a user mass of the ion (-oligomer_mass, or a "
+                          "PrecursorMass in a ProForma tsv) the stoichiometries are screened by that mass instead, see -oligomer_mass; "
+                          "IonMassSource says which rule a scan used ('user mass' or 'isolation m/z'). Without a user mass: needs the isolation target m/z and window of the spectrum (mzML "
                           "isolation window, Thermo .raw). A stoichiometry is inside when its m/z lies between target - lower and target + upper "
                           "offset at some charge; a stoichiometry inside at several charges counts once, with the charge of the smallest "
                           "difference. CompositionsInWindow gives the number of distinct stoichiometries inside (always written with a window) and "
@@ -166,6 +168,28 @@ protected:
                           "assignment; a monomer at charge z cannot be told from an n-mer at n x z by the m/z (the "
                           "smallest is written). 'false': no oligomer columns (output as before).", false);
     setValidStrings_("oligomer", {"true", "false"});
+    registerDoubleOption_("oligomer_mass", "<Da>", 0.0,
+                          "The mass of the isolated ion, given by the user (with -oligomer true): the stoichiometries are screened by this mass, "
+                          "not by the isolation m/z. Recognised: a value > 0 here (for every scan), or a PrecursorMass > 0 in a -in_prsm tsv with "
+                          "the columns Scan and ProForma (per scan; it wins over this option for its scan). A PrecursorMass in a FLASHTnT "
+                          "-out_prsm tsv is FLASHDeconv's inferred MS1 mass and is never used here. What happens: every composition of the "
+                          "identified proteins (as for -oligomer) whose average mass lies within -oligomer_mass_tol of the given mass counts, "
+                          "each distinct stoichiometry once with its closest mass variants; no charge is enumerated and the isolation window "
+                          "does not filter. CompositionsInWindow is then the number within the tolerance, OligomerComposition and the list are "
+                          "as for -oligomer, InsideWindow says whether the stoichiometry found has an m/z inside the isolation window at some "
+                          "charge 1-60 (a consistency check, not a filter; 'no window' without one), OligomerCharge is that charge (else the one "
+                          "closest to the isolation m/z), and OligomerChance is the share of 200 decoy masses (the given mass shifted to either "
+                          "side by max(2 x tolerance, 0.1% of the mass) plus 0-1% of the mass) with exactly one stoichiometry within the "
+                          "tolerance. Needs the proteins of the scan from the PrSM rows; the isolation m/z is optional. Guarantees: the given "
+                          "mass is compared with the average masses of the compositions only; it is not checked against the spectrum. "
+                          "0: the isolation-window rule.", false);
+    setMinFloat_("oligomer_mass", 0.0);
+    registerDoubleOption_("oligomer_mass_tol", "<Da>", 50.0,
+                          "The tolerance in Da between a user mass of the ion (-oligomer_mass, or a PrecursorMass in a ProForma tsv) and the "
+                          "average mass of a stoichiometry. The default allows the adducts and the mass error of a native ion of up to about "
+                          "200 kDa (0.025%); a larger ion or one with many adducts (detergent, lipids) may need more. Not used without a user "
+                          "mass.", false);
+    setMinFloat_("oligomer_mass_tol", 0.0);
 
     registerSubsection_("algorithm", "Annotation algorithm parameters");
   }
@@ -240,7 +264,7 @@ protected:
                                                 "\tRawAuthenticCleavages\tRawCoverageWithInternal(%)\tRawInternalChanceBonds\tRawInternalTagPieces\tRawInternalTol";
   static constexpr const char* oligomer_columns_ = "\tOligomerComposition\tOligomerBest\tOligomerCharge\tIonMass\tCompositionMass\tMassDifference"
                                                     "\tInsideWindow\tIsolationWindow\tCompositionsInWindow\tOligomerChance\tSecondComposition"
-                                                    "\tSecondDifference\tMassSource\tMeasuredPrecursorMass\tMeasuredPrecursorCharge";
+                                                    "\tSecondDifference\tMassSource\tMeasuredPrecursorMass\tMeasuredPrecursorCharge\tIonMassSource";
   static constexpr const char* envelope_header_ = "PrSMIndex\tScan\tIonType\tLength\tBond\tCharge\tMonoMass\tMostAbundantMz\tMatchedPeaks"
                                                    "\tPredictedPeaks\tCosine\tPearson\tIntensity\tPPMError\tIntensityRank\tLocalDensity\tDecoyShift\tInternalFirst";
 
@@ -253,6 +277,8 @@ protected:
     std::string out_annotation_file = getStringOption_("out_annotation");
     const int fixed_precursor_charge = getIntOption_("precursor_charge");
     const bool oligomer = getStringOption_("oligomer") == "true";
+    const double oligomer_mass = getDoubleOption_("oligomer_mass");
+    const double oligomer_mass_tol = getDoubleOption_("oligomer_mass_tol");
 
     Param algorithm_param = getParam_().copy("algorithm:", true);
     if ((double)algorithm_param.getValue("tol") < 0)
@@ -564,8 +590,8 @@ protected:
     //-------------------------------------------------------------
     // oligomer inference: one isolated ion per scan, from the proteins of its rows
     //-------------------------------------------------------------
-    std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(15, '\t') : std::string());
-    Size oligomer_spectra = 0, oligomer_written = 0, oligomer_several = 0, oligomer_cut = 0, oligomer_no_window = 0;
+    std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(16, '\t') : std::string());
+    Size oligomer_spectra = 0, oligomer_written = 0, oligomer_several = 0, oligomer_cut = 0, oligomer_no_window = 0, oligomer_by_mass = 0;
     // several stoichiometries inside the window: the closest this many are listed
     constexpr Size max_listed_stoichiometries = 10;
     if (oligomer)
@@ -646,22 +672,34 @@ protected:
           if (! p.masses.empty()) proteins.push_back(p);
         }
         const auto& precursors = raw_spectra[prsms[members[0]].spectrum_index].getPrecursors();
-        if (proteins.empty() || precursors.empty()) continue;
-        const double mz = precursors[0].getMZ(), lower = precursors[0].getIsolationWindowLowerOffset(), upper = precursors[0].getIsolationWindowUpperOffset();
-        // the instrument's charge and any precursor mass are no evidence of the ion: charges are always enumerated from the isolation m/z.
-        // A FLASHTnT PrecursorMass (FLASHDeconv's MS1 mass) is only written beside the result, for comparison.
-        double fd_mass = -1;
-        if (! use_proforma)
+        // the mass of the isolated ion given by the user: a PrecursorMass of the scan in a ProForma tsv (per scan, wins), else -oligomer_mass.
+        // A FLASHTnT PrecursorMass is inferred (FLASHDeconv's MS1 mass), never used to screen, only written beside the result for comparison.
+        double user_mass = -1, fd_mass = -1;
+        for (Size r : members)
         {
-          for (Size r : members) fd_mass = std::max(fd_mass, prsm_masses[r]);
+          if (use_proforma) user_mass = std::max(user_mass, prsm_masses[r]);
+          else fd_mass = std::max(fd_mass, prsm_masses[r]);
         }
-        const auto candidates = FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz);
+        if (user_mass <= 0 && oligomer_mass > 0) user_mass = oligomer_mass;
+        const bool by_mass = user_mass > 0;
+        if (proteins.empty() || (precursors.empty() && ! by_mass)) continue;
+        const double mz = precursors.empty() ? 0.0 : precursors[0].getMZ();
+        const double lower = precursors.empty() ? 0.0 : precursors[0].getIsolationWindowLowerOffset();
+        const double upper = precursors.empty() ? 0.0 : precursors[0].getIsolationWindowUpperOffset();
+        const bool has_window = mz > 0 && (lower > 0 || upper > 0);
+        // with a user mass: the stoichiometries within the tolerance of it (no charge, no window; all compositions up to twice the mass for the
+        // best and second when none is within). Else: the instrument's charge and any precursor mass are no evidence of the ion, charges are
+        // enumerated from the isolation m/z and the window decides.
+        const auto candidates = by_mass ? FLASHAnnotatorAlgorithm::oligomerCandidatesByMass(proteins, user_mass, user_mass, mz)
+                                        : FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz);
         if (candidates.empty()) continue;
-        const bool has_window = lower > 0 || upper > 0;
-        const auto inside = has_window ? FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz, true, lower, upper)
-                                       : std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate>();
+        const auto inside = by_mass ? FLASHAnnotatorAlgorithm::oligomerCandidatesByMass(proteins, user_mass, oligomer_mass_tol, mz)
+                            : has_window ? FLASHAnnotatorAlgorithm::oligomerCandidates(proteins, mz, true, lower, upper)
+                                         : std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate>();
+        const bool screened = by_mass || has_window;
         const bool determined = inside.size() == 1;
-        if (! has_window) oligomer_no_window++;
+        if (by_mass) oligomer_by_mass++;
+        else if (! has_window) oligomer_no_window++;
         oligomer_written += determined ? 1 : 0;
         auto describe = [&](const FLASHAnnotatorAlgorithm::OligomerCandidate& c) {
           std::string d;
@@ -673,7 +711,20 @@ protected:
         };
         // the stoichiometry inside the window closest in mass (the only one if determined), else the best by |difference|; the second: the
         // best of another composition
-        const auto& best = ! inside.empty() ? inside[0] : candidates[0];
+        auto best = ! inside.empty() ? inside[0] : candidates[0];
+        // by mass: whether the stoichiometry's m/z lies inside the isolation window at some charge 1-60 (a consistency flag, never a filter);
+        // its charge is the one inside closest to the isolation m/z, else the closest
+        bool mass_in_window = false;
+        if (by_mass && has_window)
+        {
+          for (int z = 1; z <= 60; z++)
+          {
+            const double z_mz = best.composition_mass / z + 1.00728;
+            if (z_mz < mz - lower - 1e-9 || z_mz > mz + upper + 1e-9) continue;
+            if (! mass_in_window || std::fabs(z_mz - mz) < std::fabs(best.composition_mass / best.charge + 1.00728 - mz)) best.charge = z;
+            mass_in_window = true;
+          }
+        }
         // several inside: the closest max_listed_stoichiometries by |ion mass - composition mass| (inside is sorted so), with charge and
         // difference; with more, the list ends with the total number
         std::string several;
@@ -683,7 +734,7 @@ protected:
           all << std::fixed << std::setprecision(1);
           for (Size k = 0; k < std::min(inside.size(), max_listed_stoichiometries); k++)
           {
-            all << (k ? "; " : "") << describe(inside[k]) << " z" << inside[k].charge << " (" << (inside[k].difference >= 0 ? "+" : "") << inside[k].difference << ")";
+            all << (k ? "; " : "") << describe(inside[k]) << (inside[k].charge > 0 ? " z" + std::to_string(inside[k].charge) : std::string()) << " (" << (inside[k].difference >= 0 ? "+" : "") << inside[k].difference << ")";
           }
           if (inside.size() > max_listed_stoichiometries)
           {
@@ -703,19 +754,21 @@ protected:
         {
           if (best.copies[i] > 0) sources += (sources.empty() ? "" : "; ") + proteins[i].name + ": " + proteins[i].masses[best.variant[i]].first;
         }
-        const double composition_mz = best.composition_mass / best.charge + 1.00728;
-        const bool best_inside = has_window && composition_mz >= mz - lower - 1e-9 && composition_mz <= mz + upper + 1e-9;
-        const double chance = has_window ? FLASHAnnotatorAlgorithm::oligomerChance(proteins, mz, lower, upper) : -1.0;
+        const double composition_mz = best.charge > 0 ? best.composition_mass / best.charge + 1.00728 : 0.0;
+        const bool best_inside = by_mass ? mass_in_window : has_window && composition_mz >= mz - lower - 1e-9 && composition_mz <= mz + upper + 1e-9;
+        const double chance = by_mass ? FLASHAnnotatorAlgorithm::oligomerChanceByMass(proteins, user_mass, oligomer_mass_tol)
+                              : has_window ? FLASHAnnotatorAlgorithm::oligomerChance(proteins, mz, lower, upper) : -1.0;
         std::ostringstream ss;
         ss << std::fixed << "\t" << (determined ? describe(best) : (inside.size() > 1 ? several : std::string("undetermined"))) << "\t" << describe(best) << "\t" << best.charge << "\t" << std::setprecision(1)
            << best.ion_mass << "\t" << best.composition_mass << "\t" << best.difference << "\t" << (has_window ? (best_inside ? "true" : "false") : "no window")
            << "\t" << std::setprecision(2) << (has_window ? format_(mz - lower) + "-" + format_(mz + upper) : std::string("-")) << "\t"
-           << (has_window ? std::to_string(inside.size()) : std::string("-")) << "\t" << std::setprecision(3) << chance << "\t"
+           << (screened ? std::to_string(inside.size()) : std::string("-")) << "\t" << std::setprecision(3) << chance << "\t"
            << (second ? describe(*second) + " z" + std::to_string(second->charge) : "") << "\t" << std::setprecision(1);
         if (second) ss << second->difference;
         ss << "\t" << sources << "\t";
-        if (fd_mass > 0) ss << std::setprecision(1) << fd_mass << "\t" << std::max(1L, std::lround(fd_mass / (mz - 1.00728)));
+        if (fd_mass > 0 && mz > 1.00728) ss << std::setprecision(1) << fd_mass << "\t" << std::max(1L, std::lround(fd_mass / (mz - 1.00728)));
         else ss << "\t";
+        ss << "\t" << (by_mass ? "user mass" : "isolation m/z");
         for (Size r : members) oligomer_cells[r] = ss.str();
       }
     }
@@ -782,7 +835,7 @@ protected:
       OPENMS_LOG_INFO << "Oligomer: " << oligomer_spectra << " spectra, one stoichiometry inside the isolation window for " << oligomer_written
                       << ", several (the closest " << max_listed_stoichiometries << " written, their number in CompositionsInWindow) for " << oligomer_several
                       << " (more than " << max_listed_stoichiometries << " for " << oligomer_cut << "); "
-                      << oligomer_no_window << " without an isolation window" << endl;
+                      << oligomer_no_window << " without an isolation window; " << oligomer_by_mass << " screened by a user mass" << endl;
     }
     if (fixed_precursor_charge == 0)
     {
