@@ -139,8 +139,8 @@ protected:
                        "than algorithm:min_mass_per_charge. Without a PrecursorMass, a raw charge of 1 at which the precursor "
                        "would be lighter than the proteoform (Thermo native runs record 1 when the charge is unknown) is "
                        "ignored (no cap). A PrecursorCharge column in a -in_prsm tsv with Scan and ProForma gives the charge per scan "
-                       "and wins over this option for its scan. With -oligomer true, a charge given here or per scan is the charge of the "
-                       "isolated ion: only it is tested (see -oligomer).",
+                       "and wins over this option for its scan. With -oligomer true, a charge given here or per scan is the highest charge of the "
+                       "isolated ion: charges 1 to it are tested (see -oligomer).",
                        false);
     setMinInt_("precursor_charge", 0);
 
@@ -154,13 +154,13 @@ protected:
                           "the reported start (1-60) to its end, else with and without the initiator Met, plus the row's modifications (column "
                           "MassSource). The precursor charge in the file is not used (an instrument's charge assignment is no evidence for a native "
                           "complex): charges 1-60 are tried. A charge given by the user (-precursor_charge, or a PrecursorCharge in a ProForma tsv, "
-                          "per scan, which wins) replaces them: ion mass = charge x (isolation m/z - 1.00728), only that charge is tested in the "
-                          "window and for OligomerChance, and the no-common-divisor rule is dropped (k copies at k-fold charge are then not "
-                          "tested, so a dimer at the given charge is its own ion); IonMassSource says 'isolation m/z at user charge z'. A "
+                          "per scan, which wins) is the highest charge: charges 1 to it are tested in the window and for OligomerChance (the no-common-divisor rule "
+                          "stays); IonMassSource says 'isolation m/z, charges 1-z (user)'. A "
                           "FLASHTnT PrecursorMass is not used either (FLASHDeconv's MS1 mass, inferred): it is only written beside the "
                           "result (MeasuredPrecursorMass, MeasuredPrecursorCharge). With a user mass of the ion (-oligomer_mass, or a "
-                          "PrecursorMass in a ProForma tsv) the stoichiometries are screened by that mass instead, see -oligomer_mass (a user charge "
-                          "is then only written, as OligomerCharge, and InsideWindow is checked at it); "
+                          "PrecursorMass in a ProForma tsv) the stoichiometries are screened by that mass instead, see -oligomer_mass (a user charge z "
+                          "is then only written, as OligomerCharge when the stoichiometry fits no charge 1-z, and InsideWindow is checked at "
+                          "charges 1-z); "
                           "IonMassSource says which rule a scan used ('user mass' or 'isolation m/z'). Without a user mass: needs the isolation target m/z and window of the spectrum (mzML "
                           "isolation window, Thermo .raw). A stoichiometry is inside when its m/z lies between target - lower and target + upper "
                           "offset at some charge; a stoichiometry inside at several charges counts once, with the charge of the smallest "
@@ -694,7 +694,7 @@ protected:
         if (user_mass <= 0 && oligomer_mass > 0) user_mass = oligomer_mass;
         const bool by_mass = user_mass > 0;
         // the precursor charge given by the user: PrecursorCharge of the scan in a ProForma tsv (wins), else -precursor_charge; 0: none.
-        // Without a user mass it replaces the charges 1-60; with one, the mass decides and the charge is only written.
+        // Without a user mass it is the highest charge tested (1 to it, not 1-60); with one, the mass decides and the charge is only written.
         int user_charge = 0;
         for (Size r : members) user_charge = std::max(user_charge, prsm_charges[r]);
         if (user_charge <= 0) user_charge = fixed_precursor_charge;
@@ -733,7 +733,7 @@ protected:
         bool mass_in_window = false;
         if (by_mass && has_window)
         {
-          for (int z = user_charge > 0 ? user_charge : 1; z <= (user_charge > 0 ? user_charge : 60); z++)
+          for (int z = 1; z <= (user_charge > 0 ? user_charge : 60); z++)
           {
             const double z_mz = best.composition_mass / z + 1.00728;
             if (z_mz < mz - lower - 1e-9 || z_mz > mz + upper + 1e-9) continue;
@@ -741,7 +741,7 @@ protected:
             mass_in_window = true;
           }
         }
-        if (by_mass && user_charge > 0) best.charge = user_charge;
+        if (by_mass && user_charge > 0 && ! mass_in_window) best.charge = user_charge;
         // several inside: the closest max_listed_stoichiometries by |ion mass - composition mass| (inside is sorted so), with charge and
         // difference; with more, the list ends with the total number
         std::string several;
@@ -785,7 +785,7 @@ protected:
         ss << "\t" << sources << "\t";
         if (fd_mass > 0 && mz > 1.00728) ss << std::setprecision(1) << fd_mass << "\t" << std::max(1L, std::lround(fd_mass / (mz - 1.00728)));
         else ss << "\t";
-        ss << "\t" << (by_mass ? "user mass" : "isolation m/z") << (user_charge > 0 ? (by_mass ? " (user charge " + std::to_string(user_charge) + " written only)" : " at user charge " + std::to_string(user_charge)) : std::string());
+        ss << "\t" << (by_mass ? "user mass" : "isolation m/z") << (user_charge > 0 ? (by_mass ? " (user charge " + std::to_string(user_charge) + " written only)" : ", charges 1-" + std::to_string(user_charge) + " (user)") : std::string());
         for (Size r : members) oligomer_cells[r] = ss.str();
       }
     }

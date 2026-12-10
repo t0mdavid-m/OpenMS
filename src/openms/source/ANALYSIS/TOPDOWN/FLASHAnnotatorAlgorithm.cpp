@@ -691,7 +691,9 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
   {
     if (p.masses.empty()) return out;
   }
-  const double max_mass = oligomer_max_charge * unit + unit / 2;
+  // a charge given by the user is the highest charge tested (1 to it), else 60
+  const int top_charge = charge > 0 ? std::min(charge, oligomer_max_charge) : oligomer_max_charge;
+  const double max_mass = top_charge * unit + unit / 2;
   // inside_only: stoichiometry (copies) -> its candidate with the smallest |difference| over all charges and mass variants inside the window
   std::map<std::vector<int>, OligomerCandidate> inside;
   auto add = [&](const std::vector<int>& copies, const std::vector<int>& variant, double mass) {
@@ -706,12 +708,10 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
     if (inside_only)
     {
       // the composition's m/z mass / z + proton within [m/z - lower, m/z + upper]
-      // a given charge: only that one, and no common-divisor rule (k copies at k-fold charge are not tested, so they are another ion)
-      const int z_low = charge > 0 ? charge : std::max(1, (int)std::floor(mass / (unit + upper)));
-      const int z_high = charge > 0 ? charge : std::min(oligomer_max_charge, (int)std::ceil(mass / std::max(1e-9, unit - lower)));
+      const int z_low = std::max(1, (int)std::floor(mass / (unit + upper))), z_high = std::min(top_charge, (int)std::ceil(mass / std::max(1e-9, unit - lower)));
       for (int z = z_low; z <= z_high; z++)
       {
-        if (charge <= 0 && std::gcd(g, z) != 1) continue;
+        if (std::gcd(g, z) != 1) continue;
         const double composition_mz = mass / z;
         if (composition_mz < unit - lower - 1e-9 || composition_mz > unit + upper + 1e-9) continue;
         const auto c = make(z);
@@ -720,17 +720,12 @@ std::vector<FLASHAnnotatorAlgorithm::OligomerCandidate> FLASHAnnotatorAlgorithm:
       }
       return;
     }
-    if (charge > 0)
-    {
-      out.push_back(make(charge));
-      return;
-    }
-    const int z0 = (int)std::lround(mass / unit);
+    const int z0 = std::min(top_charge, (int)std::lround(mass / unit));
     bool found = false;
     OligomerCandidate best;
     for (int z = z0 - 1; z <= z0 + 1; z++)
     {
-      if (z < 1 || z > oligomer_max_charge || std::gcd(g, z) != 1) continue;
+      if (z < 1 || z > top_charge || std::gcd(g, z) != 1) continue;
       const auto c = make(z);
       if (! found || std::fabs(c.difference) < std::fabs(best.difference)) { best = c; found = true; }
     }

@@ -272,13 +272,13 @@ public:
     @param inside_only false: per composition its best charge (smallest |difference|), all compositions, the best first; true: every
            distinct composition (copies) with at least one charge at which its m/z lies in the isolation window [m/z - @p lower,
            m/z + @p upper], once, with the charge and mass variants of the smallest |difference| inside, the best first
-    @param charge > 0: only this charge (a charge given by the user), without the common-divisor rule; 0: charges 1-60
+    @param charge > 0: the highest charge tested (a charge given by the user: charges 1 to it); 0: charges 1-60
   */
   static std::vector<OligomerCandidate> oligomerCandidates(const std::vector<OligomerProtein>& proteins, double isolation_mz, bool inside_only = false,
                                                            double lower = 0, double upper = 0, int charge = 0);
 
   /// the share of decoy ions with exactly one distinct composition inside the isolation window (several charges of it count once): the isolation m/z shifted by 200 fixed offsets
-  /// of +-5 to +-50 m/z (100 per side, evenly spaced), each with the same proteins, window and charge (0: 1-60) as oligomerCandidates
+  /// of +-5 to +-50 m/z (100 per side, evenly spaced), each with the same proteins, window and highest charge (0: 60) as oligomerCandidates
   static double oligomerChance(const std::vector<OligomerProtein>& proteins, double isolation_mz, double lower, double upper, int charge = 0);
 
   /**
