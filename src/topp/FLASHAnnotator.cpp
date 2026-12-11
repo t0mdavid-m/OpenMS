@@ -12,6 +12,8 @@
 #include <OpenMS/DATASTRUCTURES/ListUtils.h>
 #include <OpenMS/CHEMISTRY/ProForma.h>
 #include <OpenMS/CONCEPT/Constants.h>
+#include <OpenMS/FORMAT/FileHandler.h>
+#include <OpenMS/KERNEL/MSExperiment.h>
 #include <OpenMS/KERNEL/MSSpectrum.h>
 #include <algorithm>
 #include <chrono>
@@ -20,6 +22,7 @@
 #include <iomanip>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <set>
 #include <sstream>
 
@@ -202,6 +205,27 @@ protected:
                           "200 kDa (0.025%); a larger ion or one with many adducts (detergent, lipids) may need more. Not used without a user "
                           "mass.", false);
     setMinFloat_("oligomer_mass_tol", 0.0);
+    registerInputFile_("oligomer_ms1", "<file>", "",
+                       "Optional, with -oligomer true: an MS1 spectrum of the same sample (mzML or Thermo .raw; its MS1 spectra pooled, or all "
+                       "of its spectra if none is MS1, as summed native MS1 files may record them as MS2). Recognised: a file name here. What "
+                       "happens: the isolation m/z cannot tell n copies at charge z from k x n copies at charge k x z, so for the stoichiometry "
+                       "in OligomerBest (mass M) the multiples k = 2, 3, 4 are tested against the MS1 peaks; their columns follow the oligomer "
+                       "columns and the oligomer columns stay as without the option. A multiple k needs MS1 peaks that only it explains: the charges "
+                       "c of k x M with no common divisor with k. Test of k: the anchor is the most intense MS1 peak at a charge c = k x j within "
+                       "-oligomer_mass_tol / c m/z of (k x M) / c + proton, and gives the measured mass; the four charges nearest the anchor "
+                       "charge with no common divisor with k (two per side) are searched within 100 ppm of the measured mass, with an intensity "
+                       "of at least 1% of the anchor; the score is the sum of their intensities over the base peak. Its chance "
+                       "(OligomerMS1Chance) = (1 + the number of 200 decoy masses, k x M shifted by +-0.5% to +-5%, 100 per side, tested the same "
+                       "way including their own anchor, whose score is at least the target's) / 201. k passes with at least two such charges "
+                       "found and a chance of at most 0.01; k = 4 also needs k = 2 to pass (a tetramer also shows the dimer charges); of the "
+                       "passing k the one with the smallest chance is taken (the smaller k on a tie), else k = 1. Columns: OligomerMS1Composition and "
+                       "OligomerMS1Charge (OligomerBest and its charge times k), OligomerMS1Multiple (k), OligomerMS1Mass (the anchor's measured "
+                       "mass for k > 1, else the composition mass), OligomerMS1Chance (of the k taken; for k = 1 the smallest chance of the "
+                       "multiples), OligomerMS1Evidence (per k: anchor charge and mass, the charges found with their intensity over the base "
+                       "peak, the chance). Guarantees: without MS1 "
+                       "peaks that only the multiple explains, the stoichiometry stays as without the option; the peaks are not checked for "
+                       "other species. Empty: no MS1 columns (output as before).", false);
+    setValidFormats_("oligomer_ms1", ListUtils::create<std::string>("mzML,raw"));
 
     registerSubsection_("algorithm", "Annotation algorithm parameters");
   }
@@ -270,6 +294,88 @@ protected:
     return ss.str();
   }
 
+  /// MS1 peaks for -oligomer_ms1, sorted by m/z
+  struct MS1Peaks
+  {
+    std::vector<double> mz, intensity;
+    double base = 0, min_mz = 0, max_mz = 0;
+    /// the most intense peak in [lo, hi] with at least @p min_intensity: its index, or -1
+    int maxIn(double lo, double hi, double min_intensity = 0) const
+    {
+      int best = -1;
+      for (auto it = std::lower_bound(mz.begin(), mz.end(), lo); it != mz.end() && *it <= hi; ++it)
+      {
+        const Size i = it - mz.begin();
+        if (intensity[i] >= min_intensity && (best < 0 || intensity[i] > intensity[best])) best = (int)i;
+      }
+      return best;
+    }
+  };
+
+  /// test of the multiple k of an ion of mass @p mass (= k x the stoichiometry's mass) against the MS1 peaks (see -oligomer_ms1)
+  struct MS1Test
+  {
+    int anchor_charge = 0;
+    double measured_mass = 0, score = 0;
+    std::vector<std::pair<int, double>> found; ///< (charge, intensity over the base peak)
+  };
+
+  static bool ms1Test_(const MS1Peaks& peaks, double mass, int k, double mass_tol, MS1Test& test)
+  {
+    constexpr double proton = 1.00728, ppm = 100.0, min_relative = 0.01;
+    test = MS1Test();
+    double anchor_intensity = -1;
+    for (int c = k; c <= 1000; c += k)
+    {
+      const double mz = mass / c + proton;
+      if (mz < peaks.min_mz) break;
+      if (mz > peaks.max_mz) continue;
+      const int i = peaks.maxIn(mz - mass_tol / c, mz + mass_tol / c);
+      if (i >= 0 && peaks.intensity[i] > anchor_intensity)
+      {
+        anchor_intensity = peaks.intensity[i];
+        test.anchor_charge = c;
+        test.measured_mass = (peaks.mz[i] - proton) * c;
+      }
+    }
+    if (anchor_intensity <= 0) return false;
+    // the four charges nearest the anchor without a common divisor with k, two per side
+    std::vector<int> near;
+    int below = 0, above = 0;
+    for (int d = 1; d < 4 * k && (below < 2 || above < 2); d++)
+    {
+      const int lo = test.anchor_charge - d, hi = test.anchor_charge + d;
+      if (below < 2 && lo > 0 && std::gcd(lo, k) == 1) { near.push_back(lo); below++; }
+      if (above < 2 && std::gcd(hi, k) == 1) { near.push_back(hi); above++; }
+    }
+    for (int c : near)
+    {
+      const double mz = test.measured_mass / c + proton;
+      const int i = peaks.maxIn(mz * (1 - ppm * 1e-6), mz * (1 + ppm * 1e-6), min_relative * anchor_intensity);
+      if (i < 0) continue;
+      test.found.emplace_back(c, peaks.intensity[i] / peaks.base);
+      test.score += peaks.intensity[i] / peaks.base;
+    }
+    std::sort(test.found.begin(), test.found.end());
+    return true;
+  }
+
+  /// the chance of a test's score: (1 + decoy masses scoring at least as high) / 201
+  static double ms1Chance_(const MS1Peaks& peaks, double mass, int k, double mass_tol, double score)
+  {
+    Size higher = 0;
+    MS1Test decoy;
+    for (int side = -1; side <= 1; side += 2)
+    {
+      for (int i = 0; i < 100; i++)
+      {
+        const double shifted = mass * (1 + side * (0.005 + 0.045 * i / 99.0));
+        if (ms1Test_(peaks, shifted, k, mass_tol, decoy) && decoy.score >= score) higher++;
+      }
+    }
+    return (1.0 + higher) / 201.0;
+  }
+
   /// the appended PrSM columns and the envelope header
   static constexpr const char* prsm_columns_ = "\tFAScore\tRawScore\tRawLLR\tRawMatchedFragments\tRawFragmentHypotheses\tRawChanceRate\tRawCoveredBonds"
                                                 "\tRawCoverage(%)\tRawCalibrationPPM\tRawInternalScore\tRawInternalMatched\tRawInternalHypotheses\tRawInternalChanceRate"
@@ -277,6 +383,8 @@ protected:
   static constexpr const char* oligomer_columns_ = "\tOligomerComposition\tOligomerBest\tOligomerCharge\tIonMass\tCompositionMass\tMassDifference"
                                                     "\tInsideWindow\tIsolationWindow\tCompositionsInWindow\tOligomerChance\tSecondComposition"
                                                     "\tSecondDifference\tMassSource\tMeasuredPrecursorMass\tMeasuredPrecursorCharge\tIonMassSource";
+  static constexpr const char* oligomer_ms1_columns_ = "\tOligomerMS1Composition\tOligomerMS1Charge\tOligomerMS1Multiple\tOligomerMS1Mass"
+                                                        "\tOligomerMS1Chance\tOligomerMS1Evidence";
   static constexpr const char* envelope_header_ = "PrSMIndex\tScan\tIonType\tLength\tBond\tCharge\tMonoMass\tMostAbundantMz\tMatchedPeaks"
                                                    "\tPredictedPeaks\tCosine\tPearson\tIntensity\tPPMError\tIntensityRank\tLocalDensity\tDecoyShift\tInternalFirst";
 
@@ -291,6 +399,13 @@ protected:
     const bool oligomer = getStringOption_("oligomer") == "true";
     const double oligomer_mass = getDoubleOption_("oligomer_mass");
     const double oligomer_mass_tol = getDoubleOption_("oligomer_mass_tol");
+    const std::string oligomer_ms1_file = getStringOption_("oligomer_ms1");
+    const bool oligomer_ms1 = oligomer && ! oligomer_ms1_file.empty();
+    if (! oligomer && ! oligomer_ms1_file.empty())
+    {
+      OPENMS_LOG_WARN << "-oligomer_ms1 is used only with -oligomer true: ignored." << std::endl;
+    }
+    const std::string oligomer_header = oligomer ? std::string(oligomer_columns_) + (oligomer_ms1 ? oligomer_ms1_columns_ : "") : std::string();
 
     Param algorithm_param = getParam_().copy("algorithm:", true);
     if ((double)algorithm_param.getValue("tol") < 0)
@@ -381,7 +496,7 @@ protected:
       // nothing to annotate: the raw file is not read
       std::ofstream out(out_file);
       if (! out) { throw Exception::UnableToCreateFile(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION, out_file); }
-      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << (oligomer ? oligomer_columns_ : "") << "\n";
+      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << oligomer_header << "\n";
       if (! out_annotation_file.empty())
       {
         std::ofstream out_annotation(out_annotation_file);
@@ -621,10 +736,42 @@ protected:
     //-------------------------------------------------------------
     // oligomer inference: one isolated ion per scan, from the proteins of its rows
     //-------------------------------------------------------------
-    std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(16, '\t') : std::string());
+    std::vector<std::string> oligomer_cells(rows.size(), oligomer ? std::string(oligomer_ms1 ? 22 : 16, '\t') : std::string());
     Size oligomer_spectra = 0, oligomer_written = 0, oligomer_several = 0, oligomer_cut = 0, oligomer_no_window = 0, oligomer_by_mass = 0;
+    Size ms1_tested = 0, ms1_changed = 0;
     // several stoichiometries inside the window: the closest this many are listed
     constexpr Size max_listed_stoichiometries = 10;
+    // -oligomer_ms1: the MS1 peaks, pooled over the MS1 spectra of the file (all spectra if none is MS1)
+    MS1Peaks ms1_peaks;
+    if (oligomer_ms1)
+    {
+      PeakMap ms1_map;
+      FileHandler().loadExperiment(oligomer_ms1_file, ms1_map, {FileTypes::MZML, FileTypes::RAW}, ProgressLogger::NONE);
+      bool has_ms1 = false;
+      for (const auto& spec : ms1_map) has_ms1 |= spec.getMSLevel() == 1;
+      std::vector<std::pair<double, double>> pooled;
+      Size used = 0;
+      for (const auto& spec : ms1_map)
+      {
+        if (has_ms1 && spec.getMSLevel() != 1) continue;
+        used++;
+        for (const auto& p : spec) if (p.getIntensity() > 0) pooled.emplace_back(p.getMZ(), p.getIntensity());
+      }
+      std::sort(pooled.begin(), pooled.end());
+      for (const auto& [m, i] : pooled)
+      {
+        ms1_peaks.mz.push_back(m);
+        ms1_peaks.intensity.push_back(i);
+        ms1_peaks.base = std::max(ms1_peaks.base, i);
+      }
+      if (! pooled.empty())
+      {
+        ms1_peaks.min_mz = pooled.front().first;
+        ms1_peaks.max_mz = pooled.back().first;
+      }
+      OPENMS_LOG_INFO << "Oligomer MS1: " << used << " spectra" << (has_ms1 ? " (MS1)" : " (no MS1 spectrum: all spectra)") << ", " << pooled.size()
+                      << " peaks from " << oligomer_ms1_file << endl;
+    }
     if (oligomer)
     {
       const int col_accession = column("ProteinAccession");
@@ -810,6 +957,46 @@ protected:
         if (fd_mass > 0 && mz > 1.00728) ss << std::setprecision(1) << fd_mass << "\t" << std::max(1L, std::lround(fd_mass / (mz - 1.00728)));
         else ss << "\t";
         ss << "\t" << (by_mass ? "user mass" : "isolation m/z") << (user_charge > 0 ? (by_mass ? " (user charge " + std::to_string(user_charge) + " written only)" : ", charges 1-" + std::to_string(user_charge) + " (user)") : std::string());
+        if (oligomer_ms1)
+        {
+          // the multiples k = 2, 3, 4 of OligomerBest against the MS1 peaks (see -oligomer_ms1); k = 1 unless a multiple passes
+          ms1_tested++;
+          int chosen_k = 1;
+          double chosen_chance = 1.0, chosen_mass = best.composition_mass, lowest_chance = 1.0;
+          bool passed2 = false;
+          std::ostringstream evidence;
+          evidence << std::fixed;
+          for (int k = 2; k <= 4; k++)
+          {
+            MS1Test test;
+            const double mass = k * best.composition_mass;
+            evidence << (k > 2 ? "; " : "") << "k" << k << ":";
+            if (ms1_peaks.mz.empty() || ! ms1Test_(ms1_peaks, mass, k, oligomer_mass_tol, test))
+            {
+              evidence << " no anchor";
+              continue;
+            }
+            const double chance = ms1Chance_(ms1_peaks, mass, k, oligomer_mass_tol, test.score);
+            lowest_chance = std::min(lowest_chance, chance);
+            evidence << " anchor z" << test.anchor_charge << std::setprecision(1) << " " << test.measured_mass << ";";
+            for (const auto& [c, rel] : test.found) evidence << " z" << c << " " << std::setprecision(3) << rel;
+            evidence << " (chance " << std::setprecision(3) << chance << ")";
+            const bool passes = test.found.size() >= 2 && chance <= 0.01 && (k != 4 || passed2);
+            if (k == 2) passed2 = passes;
+            if (passes && chance < chosen_chance)
+            {
+              chosen_k = k;
+              chosen_chance = chance;
+              chosen_mass = test.measured_mass;
+            }
+          }
+          ms1_changed += chosen_k > 1 ? 1 : 0;
+          auto multiple = best;
+          for (auto& c : multiple.copies) c *= chosen_k;
+          ss << "\t" << describe(multiple) << "\t" << best.charge * chosen_k << "\t" << chosen_k << "\t" << std::setprecision(1)
+             << (chosen_k > 1 ? chosen_mass : best.composition_mass) << "\t" << std::setprecision(3) << (chosen_k > 1 ? chosen_chance : lowest_chance)
+             << "\t" << evidence.str();
+        }
         for (Size r : members) oligomer_cells[r] = ss.str();
       }
     }
@@ -821,7 +1008,7 @@ protected:
     {
       std::ofstream out(out_file);
       if (! out) { throw Exception::UnableToCreateFile(__FILE__, __LINE__, OPENMS_PRETTY_FUNCTION, out_file); }
-      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << (oligomer ? oligomer_columns_ : "") << "\n";
+      out << header << prsm_columns_ << (detection ? "\tDetectedIonTypes" : "") << (ion_types_auto ? "\tIonTypes" : "") << oligomer_header << "\n";
       for (Size r = 0; r < rows.size(); r++)
       {
         const auto& res = results[r];
@@ -877,6 +1064,7 @@ protected:
                       << ", several (the closest " << max_listed_stoichiometries << " written, their number in CompositionsInWindow) for " << oligomer_several
                       << " (more than " << max_listed_stoichiometries << " for " << oligomer_cut << "); "
                       << oligomer_no_window << " without an isolation window; " << oligomer_by_mass << " screened by a user mass" << endl;
+      if (oligomer_ms1) OPENMS_LOG_INFO << "Oligomer MS1: " << ms1_tested << " stoichiometries tested, " << ms1_changed << " taken as a multiple" << endl;
     }
     if (fixed_precursor_charge == 0)
     {
