@@ -217,12 +217,13 @@ protected:
                        "of at least 1% of the anchor; the score is the sum of their intensities over the base peak. Its chance "
                        "(OligomerMS1Chance) = (1 + the number of 200 decoy masses, k x M shifted by +-0.5% to +-5%, 100 per side, tested the same "
                        "way including their own anchor, whose score is at least the target's) / 201. k passes with at least two such charges "
-                       "found and a chance of at most 0.01; k = 4 also needs k = 2 to pass (a tetramer also shows the dimer charges); of the "
-                       "passing k the one with the smallest chance is taken (the smaller k on a tie), else k = 1. Columns: OligomerMS1Composition and "
+                       "found and a chance of at most 0.01. Each k is tested on its own, and the largest passing k is taken, else k = 1: a "
+                       "smaller multiple has no m/z of its own (every charge of 2 x M is also a charge of 4 x M), so k = 2 stands only when "
+                       "k = 4 fails. Columns: OligomerMS1Composition and "
                        "OligomerMS1Charge (OligomerBest and its charge times k), OligomerMS1Multiple (k), OligomerMS1Mass (the anchor's measured "
                        "mass for k > 1, else the composition mass), OligomerMS1Chance (of the k taken; for k = 1 the smallest chance of the "
                        "multiples), OligomerMS1Evidence (per k: anchor charge and mass, the charges found with their intensity over the base "
-                       "peak, the chance). Guarantees: without MS1 "
+                       "peak, the chance; then the smaller passing k, if any). Guarantees: without MS1 "
                        "peaks that only the multiple explains, the stoichiometry stays as without the option; the peaks are not checked for "
                        "other species. Empty: no MS1 columns (output as before).", false);
     setValidFormats_("oligomer_ms1", ListUtils::create<std::string>("mzML,raw"));
@@ -963,7 +964,7 @@ protected:
           ms1_tested++;
           int chosen_k = 1;
           double chosen_chance = 1.0, chosen_mass = best.composition_mass, lowest_chance = 1.0;
-          bool passed2 = false;
+          std::vector<int> passed;
           std::ostringstream evidence;
           evidence << std::fixed;
           for (int k = 2; k <= 4; k++)
@@ -981,14 +982,18 @@ protected:
             evidence << " anchor z" << test.anchor_charge << std::setprecision(1) << " " << test.measured_mass << ";";
             for (const auto& [c, rel] : test.found) evidence << " z" << c << " " << std::setprecision(3) << rel;
             evidence << " (chance " << std::setprecision(3) << chance << ")";
-            const bool passes = test.found.size() >= 2 && chance <= 0.01 && (k != 4 || passed2);
-            if (k == 2) passed2 = passes;
-            if (passes && chance < chosen_chance)
+            if (test.found.size() >= 2 && chance <= 0.01) // each k on its own; the largest passing k is taken
             {
+              passed.push_back(k);
               chosen_k = k;
               chosen_chance = chance;
               chosen_mass = test.measured_mass;
             }
+          }
+          if (passed.size() > 1)
+          {
+            evidence << "; also passed:";
+            for (Size i = 0; i + 1 < passed.size(); i++) evidence << " k" << passed[i];
           }
           ms1_changed += chosen_k > 1 ? 1 : 0;
           auto multiple = best;
