@@ -274,6 +274,8 @@ private:
   int min_protein_hits_ = 5;
   double protein_fdr_ = 0.1;
   std::vector<ProteinHit> proteoform_hits_;
+  /// proteoforms added by splitBySites_ in the last markRepresentativeProteoformHits_ (for the log)
+  Size last_site_splits_ = 0;
   /// PrSMs of other proteins that lost a spectrum's choice (keepBestPerSpectrum_), for the choice among similar proteins before the FDR
   std::vector<ProteinHit> alternative_hits_;
   std::vector<ProteinHit> protein_hits_;
@@ -288,9 +290,18 @@ private:
   /// (meta values Index, Representative, PrSMIndices). With @p by_qvalue, only PrSMs in an FDR class (@p hit_class >= 0) take part, and a
   /// determined PrSM with PrSM q-value (@p qvalues) <= @p rep_q, then the lowest q-value, comes first as representative; otherwise every
   /// PrSM takes part. Then a PrSM with a mass comes first, then the best scoring. Returns the proteoforms as positions in proteoform_hits_,
-  /// the representative first, in the order of their representatives.
+  /// the representative first, in the order of their representatives. With @p by_qvalue, a proteoform is then split by modification sites
+  /// that exclude each other (splitBySites_), judged on the deconvolved masses of each spectrum (@p masses_of_scan, ascending) as fragments
+  /// of the ion types whose masses add @p n_ion_shifts (N-terminal) and @p c_ion_shifts (C-terminal) to the residue sum of their side.
   std::vector<std::vector<Size>> markRepresentativeProteoformHits_(double tol, const std::vector<int>& hit_class, const std::vector<double>& qvalues,
-                                                                   double rep_q, bool by_qvalue);
+                                                                   double rep_q, bool by_qvalue,
+                                                                   const std::map<int, std::vector<double>>& masses_of_scan = {},
+                                                                   const std::vector<double>& n_ion_shifts = {}, const std::vector<double>& c_ion_shifts = {});
+  /// The PrSMs @p prsm_indices of one proteoform (one protein, one mass) split into proteoforms by incompatible modification sites; see the
+  /// rule in the implementation. Returns the parts, each in the order of @p prsm_indices; one part if nothing is split.
+  std::vector<std::vector<int>> splitBySites_(const std::vector<int>& prsm_indices, const std::vector<double>& qvalues, double rep_q,
+                                              const std::map<int, std::vector<double>>& masses_of_scan, const std::vector<double>& n_ion_shifts,
+                                              const std::vector<double>& c_ion_shifts) const;
   /// Protein-level q-values (meta value ProteinQvalue on every hit). @p hit_class is the FDR class of each hit (-1: none; such a hit takes
   /// no part), @p qvalues its PrSM q-value, @p decoys and @p decoy_weights its decoy flag and weight, @p clusters the proteoforms
   /// (positions in proteoform_hits_, the representative first), @p rep_q the PrSM q-value of a passing PrSM, @p db the database (the
