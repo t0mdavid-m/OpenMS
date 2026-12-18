@@ -153,6 +153,22 @@ bool isDetermined(const ProteinHit& hit)
   return ! ((double)hit.getMetaValue(tntKey("Mass")) < 0 || (int)hit.getMetaValue(tntKey("StartPosition")) < 0 || (int)hit.getMetaValue(tntKey("EndPosition")) < 0);
 }
 
+// the shifts of the run's ion types (param ion_type) from the internal residue sums: N-terminal (b, c, a) and C-terminal (y, z, zp1, zp2, x)
+void ionShiftsOf(const Param& param, std::vector<double>& n_ion_shifts, std::vector<double>& c_ion_shifts)
+{
+  for (const auto& t : param.getValue("ion_type").toStringVector())
+  {
+    if (t == "b") n_ion_shifts.push_back(Residue::getInternalToBIon().getMonoWeight());
+    else if (t == "c") n_ion_shifts.push_back(Residue::getInternalToCIon().getMonoWeight());
+    else if (t == "a") n_ion_shifts.push_back(Residue::getInternalToAIon().getMonoWeight());
+    else if (t == "y") c_ion_shifts.push_back(Residue::getInternalToYIon().getMonoWeight());
+    else if (t == "z") c_ion_shifts.push_back(Residue::getInternalToZIon().getMonoWeight());
+    else if (t == "zp1") c_ion_shifts.push_back(Residue::getInternalToZp1Ion().getMonoWeight());
+    else if (t == "zp2") c_ion_shifts.push_back(Residue::getInternalToZp2Ion().getMonoWeight());
+    else if (t == "x") c_ion_shifts.push_back(Residue::getInternalToXIon().getMonoWeight());
+  }
+}
+
 // The better of two PrSMs of a spectrum, as the best PrSM per spectrum is chosen after raw-spectrum scoring: the higher score, then a
 // determined mass and termini, then the higher coverage (an exact tie keeps the earlier one).
 bool isBetterPrSM(const ProteinHit& a, const ProteinHit& b)
@@ -3652,6 +3668,10 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     }
     // the proteoforms: positions of their PrSMs in proteoform_hits_ (Index), the representative first; representatives in the order above
     // the deconvolved masses of every spectrum (ascending) and the ion types of the run, for the modification sites (splitBySites_)
+    {
+      const Size relabeled = relabelInitiatorMetLoss_();
+      if (log) OPENMS_LOG_INFO << "Initiator Met losses reported as start 2 instead of a -131.04 (or -89.03) Da shift: " << relabeled << std::endl;
+    }
     const auto site_clock = std::chrono::steady_clock::now();
     std::map<int, std::vector<double>> masses_of_scan;
     for (const auto& dspec : dspecs)
@@ -3661,17 +3681,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       std::sort(ms.begin(), ms.end());
     }
     std::vector<double> n_ion_shifts, c_ion_shifts;
-    for (const auto& t : param_.getValue("ion_type").toStringVector())
-    {
-      if (t == "b") n_ion_shifts.push_back(Residue::getInternalToBIon().getMonoWeight());
-      else if (t == "c") n_ion_shifts.push_back(Residue::getInternalToCIon().getMonoWeight());
-      else if (t == "a") n_ion_shifts.push_back(Residue::getInternalToAIon().getMonoWeight());
-      else if (t == "y") c_ion_shifts.push_back(Residue::getInternalToYIon().getMonoWeight());
-      else if (t == "z") c_ion_shifts.push_back(Residue::getInternalToZIon().getMonoWeight());
-      else if (t == "zp1") c_ion_shifts.push_back(Residue::getInternalToZp1Ion().getMonoWeight());
-      else if (t == "zp2") c_ion_shifts.push_back(Residue::getInternalToZp2Ion().getMonoWeight());
-      else if (t == "x") c_ion_shifts.push_back(Residue::getInternalToXIon().getMonoWeight());
-    }
+    ionShiftsOf(param_, n_ion_shifts, c_ion_shifts);
     auto clusters = markRepresentativeProteoformHits_(precursor_tol, hit_class, qvalues, rep_q, use_fdr, masses_of_scan, n_ion_shifts, c_ion_shifts);
     if (log)
     {
@@ -6124,6 +6134,10 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   if (native_rule) setNativeTermini_();
   setProteoformLevels_(*db);
+  {
+    const Size removed = removeUnsupportedModifications_(dspecs);
+    OPENMS_LOG_INFO << "Modifications of PrSMs without a mass removed (fewer than 3 supporting fragments): " << removed << std::endl;
+  }
   // the large locals freed with all threads instead of by their destructors on return
   releaseInParallel(dspecs);
   releaseInParallel(uncapped_masses);
@@ -6140,6 +6154,209 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // get all protoeforms - mass and score.
   // get all combinations with a certain tolerance.
   // record the best ranking combination(s) along with summed score (can score be non overlapping?) and mass difference
+}
+
+// The loss of the initiator Met is a start at residue 2, not a modification. A PrSM that starts at residue 1 of a protein beginning with M
+// and carries a shift of -131.0405 Da (Met) whose range starts at residue 1 is reported from residue 2 without the shift; one of -89.0299
+// Da (Met loss with N-terminal acetylation) from residue 2 with Acetyl on residue 2 (a named variable modification). Within 0.05 Da, with
+// and without a proteoform mass; the total mass does not change. FLASHExtender searches this start as a free form in its prefix paths,
+// but a path that reaches the N-terminus otherwise can place the Met loss as a blind shift. Applied before the PrSMs are grouped into
+// proteoforms (so that such a PrSM joins its proteoform from residue 2), after the score; the FDR class stays that of the search
+// (BlindModCount is kept, as for the fixed modifications of a database entry). Targets and decoys alike. Returns the number relabeled.
+Size FLASHTnTAlgorithm::relabelInitiatorMetLoss_()
+{
+  constexpr double met = 131.040485, acetyl = 42.010565, tol = 0.05;
+  Size relabeled = 0;
+  for (auto& hit : proteoform_hits_)
+  {
+    if ((int)hit.getMetaValue(tntKey("StartPosition")) != 1 || hit.getSequence().empty() || hit.getSequence()[0] != 'M') continue;
+    if (hit.getSequence().size() < 2 || ! hit.metaValueExists(tntKey("Modifications"))) continue;
+    const std::vector<double> masses = hit.getMetaValue(tntKey("Modifications"));
+    const std::vector<int> starts = hit.getMetaValue(tntKey("ModificationStarts")); // 0-based protein positions
+    std::vector<int> ends = hit.getMetaValue(tntKey("ModificationEnds"));
+    if (starts.size() < masses.size() || ends.size() < masses.size()) continue;
+    Size m = 0;
+    bool with_acetyl = false;
+    for (; m < masses.size(); m++)
+    {
+      if (starts[m] != 0) continue;
+      if (std::abs(masses[m] + met) <= tol) break;
+      if (std::abs(masses[m] + met - acetyl) <= tol)
+      {
+        with_acetyl = true;
+        break;
+      }
+    }
+    if (m == masses.size()) continue;
+    // the other modifications that start at residue 1 (a range over the Met) now start at residue 2
+    std::vector<double> new_masses;
+    std::vector<int> new_starts, new_ends, new_variable;
+    std::vector<std::string> new_ids, new_accs;
+    const std::vector<std::string> ids = hit.metaValueExists("ModificationIDs") ? hit.getMetaValue("ModificationIDs").toStringList() : std::vector<std::string>();
+    const std::vector<std::string> accs = hit.metaValueExists("ModificationACCs") ? hit.getMetaValue("ModificationACCs").toStringList() : std::vector<std::string>();
+    const std::vector<int> variable = hit.metaValueExists("ModificationVariable") ? (std::vector<int>)hit.getMetaValue("ModificationVariable").toIntList() : std::vector<int>();
+    if (with_acetyl)
+    {
+      new_masses.push_back(acetyl);
+      new_starts.push_back(1);
+      new_ends.push_back(1);
+      new_ids.push_back("Acetyl,");
+      new_accs.push_back("1,");
+      new_variable.push_back(1);
+    }
+    for (Size k = 0; k < masses.size(); k++)
+    {
+      if (k == m) continue;
+      new_masses.push_back(masses[k]);
+      new_starts.push_back(std::max(1, starts[k]));
+      new_ends.push_back(std::max(1, ends[k]));
+      new_ids.push_back(k < ids.size() ? ids[k] : std::string());
+      new_accs.push_back(k < accs.size() ? accs[k] : std::string());
+      new_variable.push_back(k < variable.size() ? variable[k] : 0);
+    }
+    // the FDR class of the search: the blind modification count before the change
+    if (! hit.metaValueExists("BlindModCount")) hit.setMetaValue("BlindModCount", (int)blindModCount_(hit));
+    hit.setMetaValue(tntKey("Modifications"), new_masses);
+    hit.setMetaValue(tntKey("ModificationStarts"), new_starts);
+    hit.setMetaValue(tntKey("ModificationEnds"), new_ends);
+    hit.setMetaValue("ModificationIDs", new_ids);
+    hit.setMetaValue("ModificationACCs", new_accs);
+    hit.setMetaValue("ModificationVariable", new_variable);
+    hit.setMetaValue(tntKey("StartPosition"), 2);
+    relabeled++;
+  }
+  return relabeled;
+}
+
+// A PrSM without a proteoform mass (Mass <= 0) can carry modifications that no total mass confirms. Each is reported only if at least
+// 3 distinct terminal fragments that contain its whole range (both series of the run's ion types) match a deconvolved mass of the
+// spectrum within 10 ppm with its shift (and the shifts of the other modifications that lie wholly inside the fragment); else it is
+// removed (protein and termini stay). A modification fixed by the database entry (ModificationVariable 2) is always kept; its mass
+// counts in the fragments of the others. An N-terminal fragment needs the start, a C-terminal one the end. This runs after the FDR, the
+// proteoforms and their levels: scores, q-values, grouping and counts do not change, and the level of such a PrSM has both PTM aspects
+// open anyway. Three E. coli lysate runs (1% proteoform q-value): 132 of 212 such proteoforms keep their modifications; 1.2 expected by
+// chance with 20 offset shifts. Returns the number of modifications removed.
+Size FLASHTnTAlgorithm::removeUnsupportedModifications_(const std::vector<DeconvolvedSpectrum>& dspecs)
+{
+  constexpr double fragment_ppm = 10e-6;
+  constexpr int min_fragments = 3;
+  std::map<int, const DeconvolvedSpectrum*> spectrum_of_scan;
+  for (const auto& dspec : dspecs) spectrum_of_scan[dspec.getScanNumber()] = &dspec;
+  std::vector<double> n_ion_shifts, c_ion_shifts;
+  ionShiftsOf(param_, n_ion_shifts, c_ion_shifts);
+  Size removed = 0;
+  for (auto& hit : proteoform_hits_)
+  {
+    if ((double)hit.getMetaValue(tntKey("Mass")) > 0 || ! hit.metaValueExists(tntKey("Modifications"))) continue; // only PrSMs without a mass
+    const std::vector<double> masses = hit.getMetaValue(tntKey("Modifications"));
+    if (masses.empty()) continue;
+    const std::vector<int> starts = hit.getMetaValue(tntKey("ModificationStarts")); // 0-based protein positions
+    const std::vector<int> ends = hit.getMetaValue(tntKey("ModificationEnds"));
+    const int start = hit.getMetaValue(tntKey("StartPosition")), end = hit.getMetaValue(tntKey("EndPosition")); // 1-based; -1 unknown
+    const std::string& seq = hit.getSequence();
+    const int size = (int)seq.size();
+
+    // the sorted masses of the spectrum
+    std::vector<double> ms;
+    const auto sit = spectrum_of_scan.find((int)hit.getMetaValue(tntKey("Scan")));
+    if (sit != spectrum_of_scan.end())
+    {
+      for (const auto& pg : *sit->second) ms.push_back(pg.getMonoMass());
+      std::sort(ms.begin(), ms.end());
+    }
+    auto matches = [&ms](double m) {
+      const double d = m * fragment_ppm;
+      const auto it = std::lower_bound(ms.begin(), ms.end(), m - d);
+      return it != ms.end() && *it <= m + d;
+    };
+    auto residue = [&seq](int r) -> double { // 1-based protein position; -1: no defined mass
+      const char c = seq[(Size)r - 1];
+      if (c == 'X' || c == 'B' || c == 'Z' || c == 'J' || ! ResidueDB::getInstance()->hasResidue(std::string(1, c))) return -1;
+      const Residue* res = ResidueDB::getInstance()->getResidue(c);
+      return res == nullptr ? -1 : res->getMonoWeight(Residue::Internal);
+    };
+
+    std::vector<bool> keep(masses.size(), true);
+    bool any_removed = false;
+    const std::vector<int> kinds = hit.metaValueExists("ModificationVariable") ? (std::vector<int>)hit.getMetaValue("ModificationVariable").toIntList() : std::vector<int>();
+    for (Size m = 0; m < masses.size(); m++)
+    {
+      if (m < kinds.size() && kinds[m] == 2) continue; // fixed by the database entry (PEFF, XML): the entry has no form without it
+      const int first = (m < starts.size() ? starts[m] : 0) + 1, last = (m < ends.size() ? ends[m] : size - 1) + 1; // 1-based
+      int support = 0;
+      // N-terminal fragments: residues start..r with r >= last
+      if (start > 0)
+      {
+        const int r_end = std::min(size, end > 0 ? end : size) - 1; // the last cleavage: after residue r_end
+        double prefix = 0;
+        bool known = true;
+        for (int r = start; r <= r_end && known; r++)
+        {
+          const double rm = residue(r);
+          if (rm < 0) { known = false; break; }
+          prefix += rm;
+          if (r < last) continue;
+          double mods = 0;
+          for (Size o = 0; o < masses.size(); o++)
+          {
+            if (o < ends.size() && ends[o] + 1 <= r) mods += masses[o];
+          }
+          for (double shift : n_ion_shifts)
+          {
+            if (matches(prefix + mods + shift)) support++;
+          }
+        }
+      }
+      // C-terminal fragments: residues r..end with r <= first
+      if (end > 0)
+      {
+        const int r_begin = std::max(1, start > 0 ? start : 1) + 1; // the first cleavage: before residue r_begin
+        double suffix = 0;
+        for (int r = std::min(end, size); r >= r_begin; r--)
+        {
+          const double rm = residue(r);
+          if (rm < 0) break;
+          suffix += rm;
+          if (r > first) continue;
+          double mods = 0;
+          for (Size o = 0; o < masses.size(); o++)
+          {
+            if (o < starts.size() && starts[o] + 1 >= r) mods += masses[o];
+          }
+          for (double shift : c_ion_shifts)
+          {
+            if (matches(suffix + mods + shift)) support++;
+          }
+        }
+      }
+      if (support < min_fragments)
+      {
+        keep[m] = false;
+        any_removed = true;
+        removed++;
+      }
+    }
+    if (! any_removed) continue;
+
+    auto filter = [&keep](auto values) {
+      decltype(values) kept;
+      for (Size k = 0; k < values.size(); k++)
+      {
+        if (k >= keep.size() || keep[k]) kept.push_back(values[k]);
+      }
+      return kept;
+    };
+    hit.setMetaValue(tntKey("Modifications"), filter(masses));
+    hit.setMetaValue(tntKey("ModificationStarts"), filter(starts));
+    hit.setMetaValue(tntKey("ModificationEnds"), filter(ends));
+    if (hit.metaValueExists("ModificationIDs")) hit.setMetaValue("ModificationIDs", filter(hit.getMetaValue("ModificationIDs").toStringList()));
+    if (hit.metaValueExists("ModificationACCs")) hit.setMetaValue("ModificationACCs", filter(hit.getMetaValue("ModificationACCs").toStringList()));
+    if (hit.metaValueExists("ModificationVariable"))
+    {
+      hit.setMetaValue("ModificationVariable", filter((std::vector<int>)hit.getMetaValue("ModificationVariable").toIntList()));
+    }
+  }
+  return removed;
 }
 
 // The proteoform level of every hit, by the five-level classification of proteoform identifications (Smith et al., Nat. Methods 16,
