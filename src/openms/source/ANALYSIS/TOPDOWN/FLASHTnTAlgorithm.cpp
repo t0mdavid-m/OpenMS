@@ -330,14 +330,41 @@ FLASHTnTAlgorithm& FLASHTnTAlgorithm::operator=(const FLASHTnTAlgorithm& rhs)
   return *this;
 }
 
+// the output cuts: protein_fdr on the protein q-value, proteoform_fdr on the proteoform q-value (1: no cut); a hit without the q-value passes.
+// Proteoforms of the class "undetermined, open terminus" have no proteoform q-value (1) and count towards no protein: written only
+// without any cut (both 1), as in the offline-evaluation runs.
+bool FLASHTnTAlgorithm::passesOutputFDR_(const ProteinHit& hit) const
+{
+  if ((output_protein_fdr_ < 1 || output_proteoform_fdr_ < 1) && hit.metaValueExists("ProteoformFDRClass")
+      && hit.getMetaValue("ProteoformFDRClass").toString() == pf_class_names[pf_class_open_terminus]) return false;
+  if (output_protein_fdr_ < 1 && hit.metaValueExists(tntKey("ProteinQvalue")) && (double)hit.getMetaValue(tntKey("ProteinQvalue")) > output_protein_fdr_) return false;
+  if (output_proteoform_fdr_ < 1 && hit.metaValueExists(tntKey("proqvalue")) && (double)hit.getMetaValue(tntKey("proqvalue")) > output_proteoform_fdr_) return false;
+  return true;
+}
+
 void FLASHTnTAlgorithm::setDefaultParams_()
 {
-  defaults_.setValue("pro_fdr", 0.01,
-                     "Specifies the proteoform-level FDR; proteins are reported at the same level. The reported PrSMs are those of the reported "
-                     "proteoforms (PrSM q-values only rank the PrSMs within their FDR class; they are no filter). Also the PrSM q-value up to "
-                     "which a determined PrSM is preferred as proteoform representative and counts as passing in the protein ranking (0.01 "
-                     "when 1). 1 reports every proteoform with its q-value.");
-  defaults_.setMinFloat("pro_fdr", 0.0);
+  defaults_.setValue("protein_fdr", 0.01,
+                     "Protein FDR of the output: the output holds the proteoforms of the proteins whose ProteinLevelQvalue is at most "
+                     "this value, and their PrSMs. 1: no cut. The protein FDR is estimated with decoy sequences. Decoy sequences test whether "
+                     "the protein is correct, not whether the mass is correct, so it is a protein FDR also when it is applied to a list of "
+                     "proteoforms. What existing tools report as the proteoform FDR is usually this protein FDR, so a list at 1% protein FDR "
+                     "compares with their default output; it can hold many more than 1% proteoforms with a wrong mass. The q-values (PrSMLevelQvalue, "
+                     "ProteoformLevelQvalue, ProteinLevelQvalue) are written as columns in any case. This option and proteoform_fdr only "
+                     "choose the rows that are written; scores, q-values and proteoforms do not depend on them. Proteoforms with an open terminus "
+                     "and no mass have no proteoform q-value and count towards no protein; they are written only when both cuts are 1.");
+  defaults_.setMinFloat("protein_fdr", 0.0);
+  defaults_.setMaxFloat("protein_fdr", 1.0);
+  defaults_.setValue("proteoform_fdr", 1.0,
+                     "Proteoform FDR of the output (optional): with a value below 1, only proteoforms whose ProteoformLevelQvalue is at most "
+                     "this value are written, in addition to the protein_fdr cut. 1 (the default): no cut. The proteoform FDR also counts "
+                     "proteoforms with a wrong precursor mass, through decoy precursors (precursor_FDR, true by default). Use it when a result "
+                     "rests on the masses of single proteoforms, e.g. on unknown modifications or truncations. It is stricter than protein_fdr: "
+                     "it removes proteoforms whose MS1 mass is not supported, not proteins. What existing tools report as the proteoform FDR is "
+                     "usually the protein FDR (see protein_fdr), not this one. With precursor_FDR false, ProteoformLevelQvalue "
+                     "counts decoy sequences only and is a protein FDR, not a proteoform FDR.");
+  defaults_.setMinFloat("proteoform_fdr", 0.0);
+  defaults_.setMaxFloat("proteoform_fdr", 1.0);
 
   defaults_.setValue("discard_underdetermined", "false",
                      "Discards underdetermined proteoform IDs (e.g., those without exact precursor masses or start/end positions).");
@@ -368,13 +395,13 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setMinInt("min_protein_hits", 1);
   defaults_.addTag("min_protein_hits", "advanced");
 
-  defaults_.setValue("protein_fdr", 0.1,
+  defaults_.setValue("candidate_protein_fdr", 0.1,
                      "Run-level protein FDR, from each protein's best tag-based score over all spectra, that a candidate "
                      "beyond min_protein_hits (or its target-decoy partner) must pass to be characterized. Needs decoys in the "
                      "database. 1 characterizes all candidates kept by max_protein_hits.");
-  defaults_.setMinFloat("protein_fdr", 0.0);
-  defaults_.setMaxFloat("protein_fdr", 1.0);
-  defaults_.addTag("protein_fdr", "advanced");
+  defaults_.setMinFloat("candidate_protein_fdr", 0.0);
+  defaults_.setMaxFloat("candidate_protein_fdr", 1.0);
+  defaults_.addTag("candidate_protein_fdr", "advanced");
 
   defaults_.setValue("ion_type", std::vector<std::string> {"auto"},
                      "Ion types to search. 'auto': the ion types of the fragmentation method (see fragmentation): HCD, CID: b y; EThcD, EChcD, "
@@ -479,7 +506,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("search_cascade", "true",
                      "Search in two stages. true: stage 1 searches every spectrum with sequence tags and terminal and precursor ladders (those "
                      "that are on), which compete per spectrum as in a single stage; stage 2 searches with gapped tags only the spectra stage 1 did "
-                     "not identify (no target PrSM whose proteoform passes pro_fdr, 1% without a filter). The PrSM q-values are computed per stage "
+                     "not identify (no target PrSM whose proteoform has a q-value of at most 0.01). The PrSM q-values are computed per stage "
                      "(and FDR class), so the PrSMs of stage 2 compete only with the decoys of stage 2. Gapped tags then rescue spectra the other "
                      "sources leave unidentified instead of taking the place of their "
                      "candidates (Eclip_1480: 121 instead of 51 rescued spectra at the same number of proteoforms; D60 human Caco-2: 529 instead of "
@@ -691,9 +718,10 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "in searches of null databases). The search and the output files are unchanged.",
                      {"advanced"});
   defaults_.setValidStrings("native_margin_report", {"true", "false"});
-  defaults_.setValue("precursor_FDR", "false",
-                     "Error control of MS1 precursor masses by decoy precursors (FLASHDeconv -FD:precursor_FDR). With false (the default), no "
-                     "decoy precursors. With true, spectra whose PrSM took its mass from MS1 are searched again with the decoy precursor mass of "
+  defaults_.setValue("precursor_FDR", "true",
+                     "Error control of MS1 precursor masses by decoy precursors (FLASHDeconv -FD:precursor_FDR), so that ProteoformLevelQvalue "
+                     "is a proteoform FDR that includes wrong precursor masses. With false, no decoy precursors, and the q-values count decoy "
+                     "sequences only (ProteoformLevelQvalue is then a protein FDR, not a proteoform FDR; see protein_fdr). With true (the default), spectra whose PrSM took its mass from MS1 are searched again with the decoy precursor mass of "
                      "their isolation window instead (with a raw mzML as -in, FLASHTnT has FLASHDeconv make them; a deconvolved mzML must come "
                      "from FLASHDeconv -FD:precursor_FDR true). When that search gives a PrSM reporting the decoy mass, the decoy precursor "
                      "wins if its precursor score (FLASHDeconv's Qscore) is higher than the precursor's; the spectrum then reports the winning decoy "
@@ -925,7 +953,8 @@ void FLASHTnTAlgorithm::updateMembers_()
   decoy_precursor_ = param_.getValue("precursor_FDR").toString() == "true";
   one_proteoform_per_feature_ = param_.getValue("one_proteoform_per_feature").toString() == "true";
   chimeric_rounds_ = param_.getValue("chimeric_rounds");
-  pro_fdr_ = param_.getValue("pro_fdr");
+  output_protein_fdr_ = param_.getValue("protein_fdr");
+  output_proteoform_fdr_ = param_.getValue("proteoform_fdr");
   keep_decoy_ = param_.getValue("keep_decoy").toString() == "true";
   keep_underdetermined_ = param_.getValue("discard_underdetermined").toString() == "false";
   // One PrSM per spectrum, its best (with native, every candidate's, below). Several per spectrum put homologs of the spectrum's own
@@ -941,7 +970,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   protein_level_only_ = param_.getValue("protein_level_only").toString() == "true";
   max_protein_hits_ = param_.getValue("max_protein_hits");
   min_protein_hits_ = param_.getValue("min_protein_hits");
-  protein_fdr_ = param_.getValue("protein_fdr");
+  protein_fdr_ = param_.getValue("candidate_protein_fdr");
   native_ = param_.getValue("native").toString() == "true";
   {
     const std::string w = param_.getValue("tag_window").toString();
@@ -3501,9 +3530,9 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   auto decoy_weight = [this](const ProteinHit& hit) {
     return hit.metaValueExists("DecoyPrecursor") && ! StringUtils::hasPrefix(hit.getAccession(), "DECOY") ? (double)hit.getMetaValue("DecoyPrecursor") : 1.0 / decoy_factor_;
   };
-  // PrSM q-value of a passing PrSM for the representatives and the protein ranking: the reported level, or 1% without a filter
-  // (pro_fdr 1, as in keep_decoy runs for offline evaluation), so that such a run has the proteoforms of a 1% run
-  const double rep_q = pro_fdr_ < 1 ? pro_fdr_ : 0.01;
+  // PrSM q-value of a passing PrSM for the representatives and the protein ranking: always 1%, so that the output cuts (protein_fdr,
+  // proteoform_fdr) only choose the rows that are written
+  const double rep_q = 0.01;
   const UInt mi_chimeric_round = registry.registerName("ChimericRound");
   // the FDR class of a PrSM (index into fdr_class_names); -1: in no class
   auto fdrClassOf = [&](const ProteinHit& hit) {
@@ -6049,7 +6078,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
       if (hit_class[i] < 0) continue; // in no class, without a q-value (undetermined, with keep_underdetermined_ false)
       if (! keep_decoy_ && decoys[i]) continue;
       // no PrSM-level filter: a PrSM is reported when its proteoform passes (every member carries its cluster's proteoform q-value)
-      if (pro_fdr_ < 1 && (double)proteoform_hits_[i].getMetaValue(tntKey("proqvalue"), 1.0) > pro_fdr_) continue;
+      if (! passesOutputFDR_(proteoform_hits_[i])) continue;
       filtered_proteoform_hits.push_back(std::move(proteoform_hits_[i]));
     }
     proteoform_hits_.swap(filtered_proteoform_hits);
@@ -6115,13 +6144,12 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   }
   // the index of the reported proteoform (as FLASHTnTFile::writeProteoforms numbers them) on every PrSM of it; -1: not reported
   {
-    const double pro_fdr = param_.getValue("pro_fdr");
     std::map<int, int> prsm_to_proteoform;
     int proteoform_index = 0;
     for (const auto& hit : proteoform_hits_)
     {
       if ((int)hit.getMetaValue(tntKey("Representative")) == 0) continue;
-      if (hit.metaValueExists(tntKey("proqvalue")) && (double)hit.getMetaValue(tntKey("proqvalue")) > pro_fdr) continue;
+      if (! passesOutputFDR_(hit)) continue;
       for (int i : hit.getMetaValue(tntKey("PrSMIndices")).toIntList()) prsm_to_proteoform[i] = proteoform_index;
       prsm_to_proteoform[(int)hit.getMetaValue(tntKey("Index"))] = proteoform_index;
       proteoform_index++;
@@ -6498,7 +6526,6 @@ void FLASHTnTAlgorithm::setProteoformLevels_(const ProteoformDatabase& db)
   std::map<std::string, Size> level_counts;
   std::array<Size, 4> open_counts {};
   Size counted = 0;
-  const double pro_fdr = param_.getValue("pro_fdr");
   for (Size i = 0; i < proteoform_hits_.size(); i++)
   {
     auto& hit = proteoform_hits_[i];
@@ -6543,7 +6570,7 @@ void FLASHTnTAlgorithm::setProteoformLevels_(const ProteoformDatabase& db)
 
     // the log: the reported target proteoforms (as FLASHTnTFile::writeProteoforms)
     if (! hit.metaValueExists(tntKey("Representative")) || (int)hit.getMetaValue(tntKey("Representative")) == 0) continue;
-    if (hit.metaValueExists(tntKey("proqvalue")) && (double)hit.getMetaValue(tntKey("proqvalue")) > pro_fdr) continue;
+    if (! passesOutputFDR_(hit)) continue;
     if (db.proteins[own_protein].decoy) continue;
     counted++;
     level_counts[level]++;

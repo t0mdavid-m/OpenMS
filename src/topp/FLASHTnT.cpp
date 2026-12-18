@@ -414,7 +414,7 @@ protected:
     tnt_param.remove("force");
     tnt_param.remove("test");
 
-    double pro_fdr = tnt_param.getValue("pro_fdr");
+    const double protein_fdr = tnt_param.getValue("protein_fdr"), proteoform_fdr = tnt_param.getValue("proteoform_fdr");
     // the chimeric columns are written only with the residual search, so that other outputs keep their format
     const bool chimeric = (int)tnt_param.getValue("chimeric_rounds") > 0 || tnt_param.getValue("native").toString() == "true"; // -native searches a residual round
     OPENMS_LOG_INFO << "Finding sequence tags from deconvolved spectra ..." << endl;
@@ -654,7 +654,7 @@ protected:
     if (! out_pro_file.empty())
     {
       FLASHTnTFile::writeProHeader(out_pro_stream, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
-      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, pro_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
+      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, protein_fdr, proteoform_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
       out_pro_stream.close();
     }
     if (! out_protein_file.empty())
