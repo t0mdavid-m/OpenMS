@@ -4578,6 +4578,25 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         std::vector<ProteinHit>().swap(spec_proteoforms[d]);
       }
       endProgress();
+      // A later stage of the search cascade adds no PrSM without a mass to a spectrum that an earlier stage reports with a mass (one
+      // that did not pass rep_q and so was searched again): the gapped tags then put a protein without a mass beside the one with it,
+      // in their own FDR class, and the similar-protein rule below compares only the PrSMs that lost a spectrum's choice
+      // (PXD012247 SEC fraction 12 with the B. theta entrapment: three spectra of acetylated E. coli RL7, whose stage 1 PrSMs had a
+      // proteoform q-value of 0.04-0.05, also reported B. theta RL7 by gapped tags at q-value 0). Targets and decoys alike.
+      if (stage > 1 && ! stage_hits.empty())
+      {
+        std::set<int> scans_with_mass;
+        for (const auto& h : proteoform_hits_)
+        {
+          if (isDetermined(h)) scans_with_mass.insert((int)h.getMetaValue("Scan"));
+        }
+        const Size before = stage_hits.size();
+        stage_hits.erase(std::remove_if(stage_hits.begin(), stage_hits.end(),
+                                        [&](const ProteinHit& h) { return ! isDetermined(h) && scans_with_mass.count((int)h.getMetaValue("Scan")) > 0; }),
+                         stage_hits.end());
+        OPENMS_LOG_INFO << "Search cascade stage " << stage << ": " << before - stage_hits.size()
+                        << " PrSMs without a mass dropped in spectra that an earlier stage reports with a mass" << std::endl;
+      }
 
       // raw-spectrum evidence of every PrSM, targets and decoys alike, before the FDR
       if (raw_loader_ && ! stage_hits.empty())
@@ -4626,8 +4645,15 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
     // spectrum is searched by no later stage.
     std::map<int, int> spectrum_of_scan_number;
     for (int d = 0; d < (int)dspecs.size(); d++) spectrum_of_scan_number[dspecs[d].getScanNumber()] = d;
+    // The decoy precursor PrSMs are left out of this count (precursor_FDR): with them, the MS1-based classes count against the decoy
+    // precursors and far fewer spectra pass (e1 PXD012247 SEC fraction 12 with the B. theta entrapment: 1406 instead of 1800 of 2439),
+    // and the spectra that are then searched with gapped tags gain PrSMs without a mass of similar proteins. Whether a spectrum is
+    // searched again is a choice of the search, not an identification: the output is cut by the FDR below, with the decoy precursors.
     auto identifiedSoFar = [&]() {
       std::vector<ProteinHit> kept = proteoform_hits_;
+      proteoform_hits_.erase(std::remove_if(proteoform_hits_.begin(), proteoform_hits_.end(),
+                                            [](const ProteinHit& h) { return h.metaValueExists("DecoyPrecursor"); }),
+                             proteoform_hits_.end());
       std::sort(proteoform_hits_.begin(), proteoform_hits_.end(), byScore);
       std::vector<int> hit_class;
       std::vector<double> qvalues, decoy_weights;
