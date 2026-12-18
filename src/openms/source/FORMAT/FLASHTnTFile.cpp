@@ -569,7 +569,7 @@ void OpenMS::FLASHTnTFile::writePrSMs(const std::vector<ProteinHit>& hits, std::
   for (const auto& row : rows) fs << row;
 }
 
-void OpenMS::FLASHTnTFile::writeProteoforms(const std::vector<ProteinHit>& hits, std::fstream& fs, double pro_fdr, bool chimeric, bool targets,
+void OpenMS::FLASHTnTFile::writeProteoforms(const std::vector<ProteinHit>& hits, std::fstream& fs, double protein_fdr, double proteoform_fdr, bool chimeric, bool targets,
                                             const std::string& ion_types)
 {
   std::stringstream ss;
@@ -578,7 +578,11 @@ void OpenMS::FLASHTnTFile::writeProteoforms(const std::vector<ProteinHit>& hits,
   {
     if (! hit.metaValueExists("Index")) continue;
     if ((int)hit.getMetaValue("Representative") == 0) continue;
-    if (hit.metaValueExists("proqvalue") && (double)hit.getMetaValue("proqvalue") > pro_fdr) continue;
+    // the output cuts (FLASHTnTAlgorithm::passesOutputFDR_; 1: no cut); open-terminus proteoforms only without any cut
+    if ((protein_fdr < 1 || proteoform_fdr < 1) && hit.metaValueExists("ProteoformFDRClass")
+        && hit.getMetaValue("ProteoformFDRClass").toString() == "undetermined, open terminus") continue;
+    if (protein_fdr < 1 && hit.metaValueExists("ProteinQvalue") && (double)hit.getMetaValue("ProteinQvalue") > protein_fdr) continue;
+    if (proteoform_fdr < 1 && hit.metaValueExists("proqvalue") && (double)hit.getMetaValue("proqvalue") > proteoform_fdr) continue;
     std::string prsmindices = "", tagindices = "", modmasses = "", modstarts = "", modends = "", modids = "", modaccs = "";
 
     int cntr = 0;

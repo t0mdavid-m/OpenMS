@@ -181,6 +181,8 @@ private:
   Size removeUnsupportedModifications_(const std::vector<DeconvolvedSpectrum>& dspecs);
   /// reports the loss of the initiator Met (-131.04 Da, or -89.03 Da with acetylation, from residue 1) as a start at residue 2 (see the .cpp)
   Size relabelInitiatorMetLoss_();
+  /// whether a proteoform hit passes the output cuts protein_fdr and proteoform_fdr
+  bool passesOutputFDR_(const ProteinHit& hit) const;
   /// the raw-spectrum PrSM of @p hit (its proteoform, bounded by the entry where a terminus is open) and its given precursor mass (-1:
   /// none); false if its spectrum is not loaded
   bool toRawPrSM_(const ProteinHit& hit, FLASHAnnotatorAlgorithm::PrSM& prsm, double& precursor_mass) const;
@@ -262,7 +264,9 @@ private:
   bool tag_shift_dedup_ = false;
   /// tag_window: 0 flank, 1 plain, 2 diff (FLASHTaggerAlgorithm::scoreShifts)
   int tag_window_ = 0;
-  double decoy_factor_ = 0, pro_fdr_ = 1;
+  double decoy_factor_ = 0;
+  /// the output cuts (protein_fdr, proteoform_fdr; 1: no cut)
+  double output_protein_fdr_ = 0.01, output_proteoform_fdr_ = 1;
   /// how many nodes (massses) will be used
   /// at most this many masses (best Qscore first) per spectrum are used: 400, lysate MS2 spectra rarely have this many masses; no cap with
   /// native_ (native spectra have 440-570 masses from centroid input, and the cap cut key ladder masses)
