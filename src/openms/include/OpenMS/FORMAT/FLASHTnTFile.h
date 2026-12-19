@@ -61,6 +61,6 @@ namespace OpenMS
     static void setGlobalFixedModifications(const std::string& proforma_prefix);
 
     static void writeProteoforms(const std::vector<ProteinHit>& hits, std::fstream& fs, double protein_fdr, double proteoform_fdr, bool chimeric = false, bool targets = false,
-                                const std::string& ion_types = "");
+                                const std::string& ion_types = "", bool keep_open_terminus = false);
   };
 } // namespace OpenMS

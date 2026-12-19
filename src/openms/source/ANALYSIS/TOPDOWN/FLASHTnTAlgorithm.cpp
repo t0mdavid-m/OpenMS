@@ -332,10 +332,12 @@ FLASHTnTAlgorithm& FLASHTnTAlgorithm::operator=(const FLASHTnTAlgorithm& rhs)
 
 // the output cuts: protein_fdr on the protein q-value, proteoform_fdr on the proteoform q-value (1: no cut); a hit without the q-value passes.
 // Proteoforms of the class "undetermined, open terminus" have no proteoform q-value (1) and count towards no protein: written only
-// without any cut (both 1), as in the offline-evaluation runs.
+// without any cut (both 1), as in the offline-evaluation runs; with -native always.
 bool FLASHTnTAlgorithm::passesOutputFDR_(const ProteinHit& hit) const
 {
-  if ((output_protein_fdr_ < 1 || output_proteoform_fdr_ < 1) && hit.metaValueExists("ProteoformFDRClass")
+  // open-terminus proteoforms only without any cut; with -native always, as before 5d61123166 (most native proteoforms have no mass or an
+  // undetermined terminus: 1001 of the 31121 PrSMs of the Native paper's searches at e3f6064e12 were in this class)
+  if (! native_ && (output_protein_fdr_ < 1 || output_proteoform_fdr_ < 1) && hit.metaValueExists("ProteoformFDRClass")
       && hit.getMetaValue("ProteoformFDRClass").toString() == pf_class_names[pf_class_open_terminus]) return false;
   if (output_protein_fdr_ < 1 && hit.metaValueExists(tntKey("ProteinQvalue")) && (double)hit.getMetaValue(tntKey("ProteinQvalue")) > output_protein_fdr_) return false;
   if (output_proteoform_fdr_ < 1 && hit.metaValueExists(tntKey("proqvalue")) && (double)hit.getMetaValue(tntKey("proqvalue")) > output_proteoform_fdr_) return false;
@@ -352,7 +354,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "compares with their default output; it can hold many more than 1% proteoforms with a wrong mass. The q-values (PrSMLevelQvalue, "
                      "ProteoformLevelQvalue, ProteinLevelQvalue) are written as columns in any case. This option and proteoform_fdr only "
                      "choose the rows that are written; scores, q-values and proteoforms do not depend on them. Proteoforms with an open terminus "
-                     "and no mass have no proteoform q-value and count towards no protein; they are written only when both cuts are 1.");
+                     "and no mass have no proteoform q-value and count towards no protein; they are written only when both cuts are 1 (with native, always).");
   defaults_.setMinFloat("protein_fdr", 0.0);
   defaults_.setMaxFloat("protein_fdr", 1.0);
   defaults_.setValue("proteoform_fdr", 1.0,

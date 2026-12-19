@@ -654,7 +654,8 @@ protected:
     if (! out_pro_file.empty())
     {
       FLASHTnTFile::writeProHeader(out_pro_stream, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
-      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, protein_fdr, proteoform_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
+      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, protein_fdr, proteoform_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation(),
+                                     tnt_param.getValue("native").toString() == "true");
       out_pro_stream.close();
     }
     if (! out_protein_file.empty())
