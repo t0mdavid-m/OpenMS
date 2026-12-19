@@ -239,7 +239,7 @@ private:
   bool native_margin_report_ = false;
   /// native: the decoy margin is raised by log10 of the candidate sources searched (native_source_correction)
   bool native_source_correction_ = true;
-  /// native: the base of the decoy margin (native_margin)
+  /// native: the base of the decoy margin, -log10 of native_error_rate
   double native_margin_ = 2.5;
   /// native: sliding ladders scored one ion series at a time (sliding_ladder_series single)
   bool sliding_single_series_ = false;

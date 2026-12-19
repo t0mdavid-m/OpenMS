@@ -104,7 +104,9 @@ constexpr double extension_loglr_points = 3.0; // FLASHExtenderAlgorithm::loglr_
 constexpr double native_raw_tie = 1.0;
 // native: a candidate is characterized when its score (-log10 of the chance probability of its matches) exceeds that of the best decoy
 // candidate of its source in its spectrum by this margin (see the native rule below)
-constexpr double native_margin_default = 2.3;
+// native: the default error rate of the reported proteins per run (native_error_rate); the base of the decoy margin is -log10 of it
+// (0.005: 2.301; native_margin 2.3 until 2026-12-19)
+constexpr double native_error_rate_default = 0.005;
 
 // the registry index of a meta value name used below, registered once: a lookup by name takes the registry's critical section (the map is
 // read-only after its construction, so threads share it without a lock)
@@ -332,12 +334,13 @@ FLASHTnTAlgorithm& FLASHTnTAlgorithm::operator=(const FLASHTnTAlgorithm& rhs)
 
 // the output cuts: protein_fdr on the protein q-value, proteoform_fdr on the proteoform q-value (1: no cut); a hit without the q-value passes.
 // Proteoforms of the class "undetermined, open terminus" have no proteoform q-value (1) and count towards no protein: written only
-// without any cut (both 1), as in the offline-evaluation runs; with -native always.
+// without any cut (both 1), as in the offline-evaluation runs. With -native there is no output cut.
 bool FLASHTnTAlgorithm::passesOutputFDR_(const ProteinHit& hit) const
 {
-  // open-terminus proteoforms only without any cut; with -native always, as before 5d61123166 (most native proteoforms have no mass or an
-  // undetermined terminus: 1001 of the 31121 PrSMs of the Native paper's searches at e3f6064e12 were in this class)
-  if (! native_ && (output_protein_fdr_ < 1 || output_proteoform_fdr_ < 1) && hit.metaValueExists("ProteoformFDRClass")
+  if (native_) return true; // native: errors are controlled per spectrum (native_error_rate); no output cut
+  // (most native proteoforms have no mass or an undetermined terminus: 1001 of the 31121 PrSMs of the Native paper's searches at
+  // e3f6064e12 were in the open-terminus class, which the cuts below leave out)
+  if ((output_protein_fdr_ < 1 || output_proteoform_fdr_ < 1) && hit.metaValueExists("ProteoformFDRClass")
       && hit.getMetaValue("ProteoformFDRClass").toString() == pf_class_names[pf_class_open_terminus]) return false;
   if (output_protein_fdr_ < 1 && hit.metaValueExists(tntKey("ProteinQvalue")) && (double)hit.getMetaValue(tntKey("ProteinQvalue")) > output_protein_fdr_) return false;
   if (output_proteoform_fdr_ < 1 && hit.metaValueExists(tntKey("proqvalue")) && (double)hit.getMetaValue(tntKey("proqvalue")) > output_proteoform_fdr_) return false;
@@ -354,7 +357,8 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "compares with their default output; it can hold many more than 1% proteoforms with a wrong mass. The q-values (PrSMLevelQvalue, "
                      "ProteoformLevelQvalue, ProteinLevelQvalue) are written as columns in any case. This option and proteoform_fdr only "
                      "choose the rows that are written; scores, q-values and proteoforms do not depend on them. Proteoforms with an open terminus "
-                     "and no mass have no proteoform q-value and count towards no protein; they are written only when both cuts are 1 (with native, always).");
+                     "and no mass have no proteoform q-value and count towards no protein; they are written only when both cuts are 1. Not used with native "
+                     "(see native_error_rate).");
   defaults_.setMinFloat("protein_fdr", 0.0);
   defaults_.setMaxFloat("protein_fdr", 1.0);
   defaults_.setValue("proteoform_fdr", 1.0,
@@ -364,7 +368,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "rests on the masses of single proteoforms, e.g. on unknown modifications or truncations. It is stricter than protein_fdr: "
                      "it removes proteoforms whose MS1 mass is not supported, not proteins. What existing tools report as the proteoform FDR is "
                      "usually the protein FDR (see protein_fdr), not this one. With precursor_FDR false, ProteoformLevelQvalue "
-                     "counts decoy sequences only and is a protein FDR, not a proteoform FDR.");
+                     "counts decoy sequences only and is a protein FDR, not a proteoform FDR. Not used with native (see native_error_rate).");
   defaults_.setMinFloat("proteoform_fdr", 0.0);
   defaults_.setMaxFloat("proteoform_fdr", 1.0);
 
@@ -688,26 +692,35 @@ void FLASHTnTAlgorithm::setDefaultParams_()
   defaults_.setValue("native_ladder_rule", "true",
                      "With native: a sliding-ladder PrSM without a proteoform mass and with an undetermined terminus (open after the "
                      "extension, or its side's terminal fragment envelopes on the raw spectrum at chance) is kept only above twice the base "
-                     "of the decoy margin (native_margin twice + the logarithms). 'false': such PrSMs are kept at the decoy margin of every "
+                     "of the decoy margin (-log10 of native_error_rate twice + the logarithms). 'false': such PrSMs are kept at the decoy margin of every "
                      "other candidate. For trials; needs native and decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_ladder_rule", {"true", "false"});
-  defaults_.setValue("native_margin", native_margin_default,
-                     "With native: the base of the decoy margin, i.e. how far the candidate score of a protein (-log10 of the chance "
-                     "probability of its matches) must exceed that of the best decoy candidate of its source in the spectrum before log10 "
-                     "of the spectra and of the sources is added. 2.3 (default): the candidate must be 200 times less likely by chance than the best decoy of its source, and a "
-                     "decoy-level candidate passes in about 1 of 200 runs per source. A lower value keeps more proteins and more chance "
-                     "candidates (2: 100 times), a higher one fewer (2.5: about 300 times). The stricter margin of a sliding "
-                     "ladder with an undetermined terminus (this value twice + the logarithms) and the unique-mass test of a second PrSM of "
-                     "a spectrum follow it. For trials; needs native and decoys in the database.",
-                     {"advanced"});
-  defaults_.setMinFloat("native_margin", 0.0);
+  defaults_.setValue("native_error_rate", native_error_rate_default,
+                     "With native: the error rate of the reported proteins, per run. A native run has too few spectra for an FDR, so every "
+                     "candidate protein is tested in its own spectrum against the best decoy candidate of the same source (sequence tags, "
+                     "sliding ladders). What the value means: a candidate that is only as good as the best decoy (a chance candidate) is "
+                     "reported in about this share of runs, whatever the number of spectra and sources.\n"
+                     "  0.005 (default): about 1 of 200 runs.\n"
+                     "  0.01: about 1 of 100 runs; more proteins and more chance candidates.\n"
+                     "  0.001: about 1 of 1,000 runs; fewer proteins.\n"
+                     "What happens: a candidate is kept when its candidate score exceeds that of the best decoy candidate of its source in the "
+                     "spectrum by -log10(value) + log10(spectra searched) + log10(sources searched); with 0.005 this is 2.3 + the two "
+                     "logarithms. A sliding ladder with an undetermined terminus needs -log10(value) twice + the logarithms, and the unique-mass "
+                     "test of a second PrSM of a spectrum follows the same margin.\n"
+                     "What it does not cover: a wrong protein that scores above every decoy (e.g. a homolog of the true protein), and the mass "
+                     "shifts of a proteoform. A search against a null database (the proteome of an organism that is not in the sample) "
+                     "measures these.\n"
+                     "Needs: native and decoys in the database. Without native it is not used; there protein_fdr and proteoform_fdr cut the "
+                     "output.");
+  defaults_.setMinFloat("native_error_rate", 1e-12);
+  defaults_.setMaxFloat("native_error_rate", 1.0);
   defaults_.setValue("native_source_correction", "true",
                      "With native: a protein is kept when it passes the decoy margin in any candidate source, so the margin is raised by "
                      "log10 of the sources searched (2: sequence tags and sliding ladders; 3 with precursor_ladders true), beside log10 of "
-                     "the spectra, and a decoy-level candidate passes in about 10^-native_margin (1 of 200) of the runs whatever the sources. The stricter margin "
+                     "the spectra, and a decoy-level candidate passes in about native_error_rate (1 of 200) of the runs whatever the sources. The stricter margin "
                      "of a sliding ladder with an undetermined terminus is raised by the same amount; the unique-mass test of a second PrSM "
-                     "of a spectrum (one test per PrSM) is not. 'false': the margin without the source term (native_margin + log10 of the spectra), "
+                     "of a spectrum (one test per PrSM) is not. 'false': the margin without the source term (-log10 of native_error_rate + log10 of the spectra), "
                      "as before this option. Needs native and decoys in the database.",
                      {"advanced"});
   defaults_.setValidStrings("native_source_correction", {"true", "false"});
@@ -729,7 +742,7 @@ void FLASHTnTAlgorithm::setDefaultParams_()
                      "wins if its precursor score (FLASHDeconv's Qscore) is higher than the precursor's; the spectrum then reports the winning decoy "
                      "PrSM alone, which counts as a decoy in the FDR, at the proteoform level only against proteoforms whose mass came from MS1 "
                      "(of its blind-modification group). Spectra the decoy precursor does not win keep their PrSMs; decoy precursor PrSMs do not "
-                     "enter the choice of a spectrum's PrSM.");
+                     "enter the choice of a spectrum's PrSM. Not used with native (see native_error_rate).");
   defaults_.setValidStrings("precursor_FDR", {"true", "false"});
   defaults_.setValue("chimeric_rounds", 0,
                      "Residual search of chimeric spectra: rounds after the first search (0: off). In each round, every spectrum with a PrSM (target or "
@@ -952,7 +965,7 @@ void FLASHTnTAlgorithm::updateMembers_()
     precursor_ladders_ = ladders == "true" || (ladders == "auto" && param_.getValue("native").toString() != "true");
   }
   search_cascade_ = param_.getValue("search_cascade").toString() == "true";
-  decoy_precursor_ = param_.getValue("precursor_FDR").toString() == "true";
+  decoy_precursor_ = param_.getValue("precursor_FDR").toString() == "true" && param_.getValue("native").toString() == "false"; // not with native
   one_proteoform_per_feature_ = param_.getValue("one_proteoform_per_feature").toString() == "true";
   chimeric_rounds_ = param_.getValue("chimeric_rounds");
   output_protein_fdr_ = param_.getValue("protein_fdr");
@@ -981,7 +994,7 @@ void FLASHTnTAlgorithm::updateMembers_()
   tag_shift_dedup_ = param_.getValue("tag_shift_dedup").toString() == "true";
   unified_candidate_score_ = param_.getValue("candidate_score").toString() == "unified";
   native_margin_report_ = native_ && param_.getValue("native_margin_report").toString() == "true";
-  native_margin_ = param_.getValue("native_margin");
+  native_margin_ = -std::log10((double)param_.getValue("native_error_rate"));
   sliding_single_series_ = param_.getValue("sliding_ladder_series").toString() == "single";
   {
     const std::string kind = param_.getValue("native_ladder_decoys").toString();
@@ -2370,7 +2383,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   // A protein is kept when it passes the margin in any of its candidate sources (sequence tags, sliding ladders, precursor ladders when
   // they are searched), so a spectrum makes one test per source: the margin is raised by log10 of the sources as well (Bonferroni over
   // the sources; native_source_correction false leaves it out, as before).
-  const double native_margin = native_margin_; // native_margin_default unless set by the option native_margin
+  const double native_margin = native_margin_; // -log10 of the option native_error_rate
   const int native_source_count = 2 + (use_precursor_ladders ? 1 : 0);
   const double source_margin = native_source_correction_ ? std::log10((double)native_source_count) : 0.0;
   const double run_margin = native_margin + std::log10((double)std::max(dspecs.size(), (Size)1)) + source_margin;
