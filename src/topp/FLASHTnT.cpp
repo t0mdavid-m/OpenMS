@@ -379,7 +379,7 @@ protected:
       FLASHDeconvAlgorithm fd;
       Param fd_param = getParam_().copy("fd:", true);
       // FLASHDeconv's precursor_FDR (the decoy precursors of the isolation windows) with -precursor_FDR
-      const std::string precursor_fdr = getParam_().getValue("precursor_FDR").toString() == "true" ? "true" : "false";
+      const std::string precursor_fdr = getParam_().getValue("precursor_FDR").toString() == "true" && getParam_().getValue("native").toString() == "false" ? "true" : "false"; // not with -native
       fd_param.setValue("report_FDR", "false");
       fd_param.setValue("precursor_FDR", precursor_fdr);
       fd.setParameters(fd_param);
@@ -414,7 +414,14 @@ protected:
     tnt_param.remove("force");
     tnt_param.remove("test");
 
-    const double protein_fdr = tnt_param.getValue("protein_fdr"), proteoform_fdr = tnt_param.getValue("proteoform_fdr");
+    // -native: errors are controlled per spectrum by native_error_rate; the FDR options are not used (no output cut, no decoy precursors)
+    const bool native = tnt_param.getValue("native").toString() == "true";
+    const double protein_fdr = native ? 1.0 : (double)tnt_param.getValue("protein_fdr"), proteoform_fdr = native ? 1.0 : (double)tnt_param.getValue("proteoform_fdr");
+    if (native)
+    {
+      OPENMS_LOG_INFO << "Native mode: errors are controlled per spectrum by native_error_rate (" << (double)tnt_param.getValue("native_error_rate")
+                      << "); protein_fdr, proteoform_fdr and precursor_FDR are not used." << endl;
+    }
     // the chimeric columns are written only with the residual search, so that other outputs keep their format
     const bool chimeric = (int)tnt_param.getValue("chimeric_rounds") > 0 || tnt_param.getValue("native").toString() == "true"; // -native searches a residual round
     OPENMS_LOG_INFO << "Finding sequence tags from deconvolved spectra ..." << endl;
@@ -654,7 +661,7 @@ protected:
     if (! out_pro_file.empty())
     {
       FLASHTnTFile::writeProHeader(out_pro_stream, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
-      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, protein_fdr, proteoform_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation());
+      FLASHTnTFile::writeProteoforms(proteoform_hits, out_pro_stream, protein_fdr, proteoform_fdr, chimeric, with_targets, tnt.getIonTypesFromFragmentation(), native);
       out_pro_stream.close();
     }
     if (! out_protein_file.empty())
