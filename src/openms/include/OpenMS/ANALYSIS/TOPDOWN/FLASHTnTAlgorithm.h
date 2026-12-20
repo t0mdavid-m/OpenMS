@@ -179,6 +179,8 @@ private:
   void setProteoformLevels_(const ProteoformDatabase& db);
   /// removes the modifications of PrSMs without a mass that fewer than 3 fragments support (see the .cpp); returns their number
   Size removeUnsupportedModifications_(const std::vector<DeconvolvedSpectrum>& dspecs);
+  /// counts the matched masses, matched fragments and coverage again for PrSMs that lost a terminus or a modification (see the .cpp)
+  void recountMatches_();
   /// reports the loss of the initiator Met (-131.04 Da, or -89.03 Da with acetylation, from residue 1) as a start at residue 2 (see the .cpp)
   Size relabelInitiatorMetLoss_();
   /// whether a proteoform hit passes the output cuts protein_fdr and proteoform_fdr

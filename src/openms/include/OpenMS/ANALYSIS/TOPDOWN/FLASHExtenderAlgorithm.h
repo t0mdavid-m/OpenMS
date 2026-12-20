@@ -144,6 +144,11 @@ public:
   {
     report_matched_masses_ = report;
   }
+  /// set MatchedNodes and PathShifts on every proteoform hit without a mass (else only on those with a shift)
+  void setReportMatchedNodes(bool report)
+  {
+    report_matched_nodes_ = report;
+  }
 
   /// Path alternatives. The extension keeps one path per candidate: in each mode, the best score, then the smaller modification mass, the
   /// longer protein and fewer modified residues. Among equal or close scores this choice ignores the raw spectrum (a native OMPF spectrum:
@@ -594,6 +599,8 @@ private:
   bool skip_precursor_inference_ = true;
   /// set MatchedMassIndices on every proteoform hit (setReportMatchedMasses)
   bool report_matched_masses_ = false;
+  /// set MatchedNodes and PathShifts on every hit without a mass (setReportMatchedNodes)
+  bool report_matched_nodes_ = false;
   /// setPathAlternatives
   std::function<double(const ProteinHit&)> alternative_scorer_;
   int max_path_alternatives_ = 0;
