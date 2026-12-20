@@ -4195,6 +4195,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
         extender.setFixedModifications(db);
         // the chimeric search removes the masses of a spectrum's best PrSM before the next round
         extender.setReportMatchedMasses(chimeric_rounds_ > 0);
+        extender.setReportMatchedNodes(native_); // a terminus can be reported undetermined (setNativeTermini_)
         extender.setPathAlternatives(alternative_scorer, path_alternatives_, path_alternative_margin, native_raw_decision_, native_candidate_choice_);
         extender.setPathAlternativePool(native_path_pool_, ! native_path_window_);
         // with raw-spectrum scoring, every candidate's PrSM is kept here and the best one per spectrum is chosen by the combined score in
@@ -6206,6 +6207,7 @@ void FLASHTnTAlgorithm::run(const MSExperiment& map, const std::vector<FASTAFile
   {
     const Size removed = removeUnsupportedModifications_(dspecs);
     OPENMS_LOG_INFO << "Modifications of PrSMs without a mass removed (fewer than 3 supporting fragments): " << removed << std::endl;
+    recountMatches_();
   }
   // the large locals freed with all threads instead of by their destructors on return
   releaseInParallel(dspecs);
@@ -6407,6 +6409,30 @@ Size FLASHTnTAlgorithm::removeUnsupportedModifications_(const std::vector<Deconv
     }
     if (! any_removed) continue;
 
+    // the removed shifts as numbers of the path's shifts (PathShifts), for recountMatches_. The modifications are those of the paths in
+    // the same order, some left out.
+    if (hit.metaValueExists("PathShifts"))
+    {
+      const std::vector<int> paths = hit.getMetaValue("PathShifts").toIntList();
+      std::vector<std::array<int, 4>> shifts; // mode, number in its path (from 1), start, end
+      for (Size p = 0; p + 1 < paths.size(); p += 2 + (Size)paths[p + 1])
+      {
+        for (int k = 0; k + 1 < paths[p + 1]; k += 2) shifts.push_back({paths[p], k / 2 + 1, paths[p + 2 + k], paths[p + 3 + k]});
+      }
+      std::vector<int> first_removed {0, 0}; // per mode, the first removed shift of its path (0: none)
+      Size next = 0;
+      for (Size m = 0; m < masses.size() && m < starts.size() && m < ends.size(); m++)
+      {
+        Size j = next;
+        while (j < shifts.size() && (shifts[j][2] != starts[m] || shifts[j][3] != ends[m])) j++;
+        if (j == shifts.size()) continue;
+        next = j + 1;
+        int& first = first_removed[shifts[j][0]];
+        if (! keep[m] && first == 0) first = shifts[j][1];
+      }
+      hit.setMetaValue("RemovedShifts", first_removed);
+    }
+
     auto filter = [&keep](auto values) {
       decltype(values) kept;
       for (Size k = 0; k < values.size(); k++)
@@ -6426,6 +6452,51 @@ Size FLASHTnTAlgorithm::removeUnsupportedModifications_(const std::vector<Deconv
     }
   }
   return removed;
+}
+
+// MatchedMasses, MatchingFragments and Coverage(%) of a PrSM without a mass whose report lost a terminus (setNativeTermini_) or a shift
+// (removeUnsupportedModifications_): they counted the whole path of the search, also the fragments of the side that is undetermined now and
+// those that only the removed shift explains. They are counted again from the side(s) left, up to the first removed shift of a side's path
+// (every later node of the path carries that shift). A mass matched on the other side too stays. The length for the coverage is that of the
+// reported termini, to the end of the protein where a terminus is undetermined, as in the search. Nothing else changes: the scores, q-values
+// and the masses that the chimeric rounds took as matched are those of the search. Other PrSMs are not touched.
+void FLASHTnTAlgorithm::recountMatches_()
+{
+  Size recounted = 0, changed = 0;
+  for (auto& hit : proteoform_hits_)
+  {
+    const int sides = hit.getMetaValue("UndeterminedSides", 0);
+    const std::vector<int> first_removed = hit.metaValueExists("RemovedShifts") ? (std::vector<int>)hit.getMetaValue("RemovedShifts").toIntList() : std::vector<int> {0, 0};
+    if ((sides != 0 || first_removed[0] > 0 || first_removed[1] > 0) && hit.metaValueExists("MatchedNodes"))
+    {
+      const std::vector<int> nodes = hit.getMetaValue("MatchedNodes").toIntList();
+      std::set<int> positions, masses;
+      for (Size p = 0; p + 1 < nodes.size(); p += 2 + (Size)nodes[p + 1])
+      {
+        const int mode = nodes[p]; // 0: C-terminal side, 1: N-terminal side
+        if ((sides & (mode == 1 ? 1 : 2)) != 0) continue;
+        const Size end = p + 2 + (Size)nodes[p + 1];
+        for (Size k = p + 2; k + 2 < end; k += 3 + (Size)nodes[k + 2])
+        {
+          if (first_removed[mode] > 0 && nodes[k + 1] >= first_removed[mode]) continue;
+          positions.insert(nodes[k]);
+          masses.insert(nodes.begin() + k + 3, nodes.begin() + k + 3 + nodes[k + 2]);
+        }
+      }
+      const int start = hit.getMetaValue(tntKey("StartPosition")), stop = hit.getMetaValue(tntKey("EndPosition"));
+      const int length = (stop > 0 ? stop : (int)hit.getSequence().size()) - (start > 0 ? start - 1 : 0);
+      recounted++;
+      changed += positions.size() != (Size)(int)hit.getMetaValue("MatchedAA") ? 1 : 0;
+      hit.setMetaValue("MatchedAA", (int)positions.size());
+      if (length > 0) hit.setCoverage((double)positions.size() / length);
+      if (hit.metaValueExists("MatchedMassIndices")) hit.setMetaValue("MatchedMassIndices", std::vector<int>(masses.begin(), masses.end()));
+    }
+    for (const char* name : {"MatchedNodes", "PathShifts", "RemovedShifts", "UndeterminedSides"})
+    {
+      if (hit.metaValueExists(name)) hit.removeMetaValue(name);
+    }
+  }
+  OPENMS_LOG_INFO << "Matched fragments counted again for PrSMs that lost a terminus or a modification: " << recounted << " (" << changed << " with another number)" << std::endl;
 }
 
 // The proteoform level of every hit, by the five-level classification of proteoform identifications (Smith et al., Nat. Methods 16,
@@ -6658,6 +6729,7 @@ void FLASHTnTAlgorithm::setNativeTermini_()
     {
       if (at_chance[j][side] != 1) continue;
       hit.setMetaValue(tntKey(side == 0 ? "StartPosition" : "EndPosition"), -1);
+      hit.setMetaValue("UndeterminedSides", (int)hit.getMetaValue("UndeterminedSides", 0) | (1 << side)); // for recountMatches_
       undetermined[side]++;
     }
   }

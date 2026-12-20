@@ -1466,6 +1466,8 @@ namespace OpenMS
     const UInt mi_mass_by_fragments = registry.registerName("ProteoformMassByFragmentMass");
     const UInt mi_matched_mass_indices = registry.registerName("MatchedMassIndices");
     const UInt mi_matched_mass_values = registry.registerName("MatchedMassValues");
+    const UInt mi_matched_nodes = registry.registerName("MatchedNodes");
+    const UInt mi_path_shifts = registry.registerName("PathShifts");
 
     startProgress(0, (int)hits.size(), "running FLASHExtender ...");
     std::vector<std::pair<int, ProteinHit>> found; // (candidate index, proteoform hit)
@@ -1475,7 +1477,7 @@ namespace OpenMS
     for (const auto& pg : dspec) sorted_masses.push_back(pg.getMonoMass());
     std::sort(sorted_masses.begin(), sorted_masses.end());
 
-  #pragma omp parallel for default(none) schedule(dynamic) if (! omp_in_parallel()) shared(hits, tags, dspec, multiple_hits_per_spec, i2f_mass, c13_spacing, spec_vec, sorted_masses, vec_pro, rev_vec_pro, std::cout, found, mi_tag_indices, mi_fasta_index, mi_modification_ids, mi_modification_accs, mi_modifications, mi_modification_starts, mi_modification_ends, mi_blind_mod_count, mi_variable_modifications, mi_modification_variable, mi_matched_aa, mi_start_position, mi_end_position, mi_given_mass, mi_mass, mi_theoretical_mass, mi_rt, mi_num_mass, mi_precursor_score, mi_precursor_snr, mi_mass_by_fragments, mi_matched_mass_indices, mi_matched_mass_values)
+  #pragma omp parallel for default(none) schedule(dynamic) if (! omp_in_parallel()) shared(hits, tags, dspec, multiple_hits_per_spec, i2f_mass, c13_spacing, spec_vec, sorted_masses, vec_pro, rev_vec_pro, std::cout, found, mi_tag_indices, mi_fasta_index, mi_modification_ids, mi_modification_accs, mi_modifications, mi_modification_starts, mi_modification_ends, mi_blind_mod_count, mi_variable_modifications, mi_modification_variable, mi_matched_aa, mi_start_position, mi_end_position, mi_given_mass, mi_mass, mi_theoretical_mass, mi_rt, mi_num_mass, mi_precursor_score, mi_precursor_snr, mi_mass_by_fragments, mi_matched_mass_indices, mi_matched_mass_values, mi_matched_nodes, mi_path_shifts)
     for (int i = 0; i < ((int)hits.size()); i++)
     {
       nextProgress();
@@ -1546,6 +1548,10 @@ namespace OpenMS
         // with report_matched_masses_: per mode, the dspec indices of the masses of the matched positions (kept, restored and erased with
         // matched_position_map)
         std::map<int, std::set<int>> matched_mass_map;
+        // per mode (0: suffix, 1: prefix), the matched nodes of the path, flattened: protein position, number of the path's shifts up to the
+        // node, number of masses, their dspec indices; and the residue ranges (start, end) of the path's shifts in path order. Kept, restored
+        // and erased with matched_position_map (MatchedNodes and PathShifts of a hit without a mass).
+        std::map<int, std::vector<int>> matched_node_map, path_shift_map;
         bool precursor_by_fragment = false;
 
         hi.n_best_shift_ = getBestMassShift_(spec_vec, vec_pro[hit.getMetaValue(mi_fasta_index)]);
@@ -1603,6 +1609,7 @@ namespace OpenMS
         std::vector<double> terminal_mod_masses, terminal_mod_tols;
         std::vector<std::string> terminal_mod_var_names, terminal_mod_var_accs;
         std::map<int, std::set<int>> terminal_matched_position_map, terminal_matched_mass_map;
+        std::map<int, std::vector<int>> terminal_matched_node_map, terminal_path_shift_map;
         int terminal_start = -1, terminal_end = -1;
         // suffix fragment masses matched on the suffix path before its first shift, i.e. measured from where that path starts
         int c_ladder = 0, terminal_c_ladder = 0;
@@ -1628,6 +1635,8 @@ namespace OpenMS
             terminal_mod_var_accs = mod_var_accs;
             terminal_matched_position_map = matched_position_map;
             terminal_matched_mass_map = matched_mass_map;
+            terminal_matched_node_map = matched_node_map;
+            terminal_path_shift_map = path_shift_map;
             terminal_start = hi.protein_start_position_;
             terminal_end = hi.protein_end_position_;
             terminal_c_ladder = c_ladder;
@@ -1915,6 +1924,22 @@ namespace OpenMS
               if (node_index > 0 && t_node_spec[node_index].getMZ() != hi.calculated_precursor_mass_ - i2f_mass)
               {
                 matched_position_map[m].insert(pro_seq_index);
+                if (m < 2)
+                {
+                  // a node that changes the count carries its shift already (the shift is recorded below)
+                  auto& flat = matched_node_map[m];
+                  flat.push_back(pro_seq_index);
+                  flat.push_back((int)path_shift_map[m].size() / 2 + (mod_count != prev_mod_count ? 1 : 0));
+                  const auto& ranges = hi.node_range_map_[m];
+                  const auto& sources = hi.node_source_map_[m];
+                  const Size size_at = flat.size();
+                  flat.push_back(0);
+                  if (report_matched_masses_ && node_index < (int)ranges.size())
+                  {
+                    for (int k = ranges[node_index].first; k <= ranges[node_index].second; k++) flat.push_back(sources[k]);
+                    flat[size_at] = (int)(flat.size() - size_at - 1);
+                  }
+                }
                 if (report_matched_masses_)
                 {
                   const auto& ranges = hi.node_range_map_[m];
@@ -1973,6 +1998,8 @@ namespace OpenMS
                 }
                 mod_starts.push_back(start + 1);
                 mod_ends.push_back(end);
+                path_shift_map[m].push_back(start + 1);
+                path_shift_map[m].push_back(end);
                 // A variable modification is reported with its own mass: the shift as measured holds the error of the masses around it (of
                 // the precursor mass at the last shift of a precursor-mass path), which made the proteoform mass the precursor mass and the
                 // modification a number in ProForma beyond 0.05 Da (final_dd2, 1% PrSMs: 22 of 717 lysate and 81 of 1839 Caco sites)
@@ -2014,6 +2041,8 @@ namespace OpenMS
                 erase_mods(mods_before[1], mod_starts.size());
                 matched_position_map.erase(1);
                 matched_mass_map.erase(1);
+                matched_node_map.erase(1);
+                path_shift_map.erase(1);
                 break;
               }
               else // mode 1 wins
@@ -2022,6 +2051,8 @@ namespace OpenMS
                 if (mods_before.count(0)) erase_mods(mods_before[0], mods_before[1]);
                 matched_position_map.erase(0);
                 matched_mass_map.erase(0);
+                matched_node_map.erase(0);
+                path_shift_map.erase(0);
                 total_score = mode_score;
                 used_mode.pop_back();
                 used_mode.push_back(m);
@@ -2089,6 +2120,8 @@ namespace OpenMS
             mod_var_accs = terminal_mod_var_accs;
             matched_position_map = terminal_matched_position_map;
             matched_mass_map = terminal_matched_mass_map;
+            matched_node_map = terminal_matched_node_map;
+            path_shift_map = terminal_path_shift_map;
             hi.protein_start_position_ = terminal_start;
             hi.protein_end_position_ = terminal_end;
             best_path_map.erase(2);
@@ -2128,6 +2161,8 @@ namespace OpenMS
           mod_var_accs = terminal_mod_var_accs;
           matched_position_map = terminal_matched_position_map;
           matched_mass_map = terminal_matched_mass_map;
+          matched_node_map = terminal_matched_node_map;
+          path_shift_map = terminal_path_shift_map;
           hi.protein_start_position_ = terminal_start;
           hi.protein_end_position_ = terminal_end;
           best_path_map.erase(2);
@@ -2396,6 +2431,25 @@ namespace OpenMS
           std::vector<double> mv;
           for (int mi : matched_masses) { if (mi >= 0 && mi < (int)dspec.size()) mv.push_back(dspec[mi].getMonoMass()); }
           hit.setMetaValue(mi_matched_mass_values, mv);
+        }
+        // A PrSM without a mass can lose a terminus (native mode) or a shift when it is reported: what each side and each shift of its
+        // paths matched, for the recount then (FLASHTnTAlgorithm::recountMatches_). Per mode: the mode, the number of values, the values.
+        if (hi.calculated_precursor_mass_ <= 0 && (report_matched_nodes_ || ! mod_masses.empty()))
+        {
+          std::vector<int> nodes, shifts;
+          for (int m = 0; m < 2; m++)
+          {
+            if (std::find(used_mode.begin(), used_mode.end(), m) == used_mode.end()) continue;
+            for (auto [out, map] : {std::make_pair(&nodes, &matched_node_map), std::make_pair(&shifts, &path_shift_map)})
+            {
+              const auto& values = (*map)[m];
+              out->push_back(m);
+              out->push_back((int)values.size());
+              out->insert(out->end(), values.begin(), values.end());
+            }
+          }
+          hit.setMetaValue(mi_matched_nodes, nodes);
+          hit.setMetaValue(mi_path_shifts, shifts);
         }
         // hit.setMetaValue("Proforma", string)
         variant_hits.push_back(std::move(hit));
