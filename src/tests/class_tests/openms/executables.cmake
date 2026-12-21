@@ -578,6 +578,8 @@ set(analysis_executables_list
   FLASHIda_AnnotatorMetrics_test
   FLASHIda_ChanceMatch_test
   FLASHIda_ChargeCheck_test
+  # The method resolver: an authored method resolves to the complete method the C# host wrote (MethodResolver.h).
+  FLASHIda_MethodResolver_test
   MS3FragmentMatcher_test
   MS3FragmentMatcher_identification_test
   FragmentAnalysis_test
