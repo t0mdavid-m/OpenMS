@@ -34,6 +34,11 @@
 
 #include <OpenMS/ANALYSIS/TOPDOWN/FLASHIdaBridgeFunctions.h>
 #include <OpenMS/ANALYSIS/TOPDOWN/FLASHIda/EventLog.h>
+#include <OpenMS/ANALYSIS/TOPDOWN/FLASHIda/MethodResolver.h>
+
+#include <algorithm>
+#include <cstring>
+#include <string>
 
 namespace OpenMS
 {
@@ -42,12 +47,36 @@ namespace OpenMS
     EventLog::say(OperatorKind::Info, "FLASHIda engine starting");
     try
     {
-      return new FLASHIda(arg);
+      // Every caller's method is resolved here, so the engine reads the same complete method whoever calls it.
+      std::string resolved = FLASHIdaMethod::resolveMethodJson(arg == nullptr ? std::string() : std::string(arg));
+      return new FLASHIda(resolved.data());
     }
     catch (const std::exception& e)
     {
       EventLine(EventLevel::Error) << "[CREATE-ERROR] " << e.what();
       return nullptr;
+    }
+  }
+
+  int ResolveMethodConfig(const char* authored, char* buffer, int capacity)
+  {
+    auto put = [buffer, capacity](const std::string& text) {
+      if (buffer == nullptr || capacity <= 0) return;
+      const std::size_t n = std::min(text.size(), static_cast<std::size_t>(capacity) - 1);
+      std::memcpy(buffer, text.data(), n);
+      buffer[n] = '\0';
+    };
+    try
+    {
+      const std::string resolved = FLASHIdaMethod::resolveMethodJson(authored == nullptr ? std::string() : std::string(authored));
+      if (resolved.size() + 1 > static_cast<std::size_t>(capacity < 0 ? 0 : capacity)) return -static_cast<int>(resolved.size() + 1);
+      put(resolved);
+      return static_cast<int>(resolved.size());
+    }
+    catch (const std::exception& e)
+    {
+      put(e.what());
+      return -1;
     }
   }
 

@@ -77,6 +77,16 @@ namespace OpenMS
   /// call it after every ProcessScan so a drive sees exactly the order a synchronous ProcessScan produced.
   extern "C" OPENMS_DLLAPI int WaitForSearchIdle(FLASHIda *obj);
 
+  /// Resolve an authored method into the complete method JSON the engine runs (FLASHIdaMethod::resolveMethodJson,
+  /// which CreateFLASHIda also applies). Static: no engine is created. Both texts are UTF-8 JSON.
+  ///
+  /// @param authored the method, NUL-terminated
+  /// @param buffer receives the resolved method, NUL-terminated
+  /// @param capacity the size of @p buffer in bytes
+  /// @return the length of the resolved method (without the NUL); -(the capacity it needs) when @p capacity is too
+  ///         small, nothing written; -1 when the method is refused, with the reason in @p buffer (cut to fit)
+  extern "C" OPENMS_DLLAPI int ResolveMethodConfig(const char* authored, char* buffer, int capacity);
+
   /// keeps the precalculated averagine to calculate average masses from monoisotopic masses
   static FLASHHelperClasses::PrecalculatedAveragine avg;
 }
