@@ -30,6 +30,8 @@ set(sources_list_h
         FLASHIda/LogFormat.h
         FLASHIda/BuildInfo.h
         FLASHIda/MassOffset.h
+        FLASHIda/MethodResolver.h
+        FLASHIda/MethodSchema.h
         FLASHIda/MS3FragmentMatcher.h
         FLASHIda/Ms1Buffer.h
         FLASHIda/Ms3SendGate.h

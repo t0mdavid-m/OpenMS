@@ -27,6 +27,7 @@ set(sources_list
         FLASHIda/IdaLogger.cpp
         FLASHIda/LogFormat.cpp
         FLASHIda/MassOffset.cpp
+        FLASHIda/MethodResolver.cpp
         FLASHIda/MS3FragmentMatcher.cpp
         FLASHIda/Ms1Buffer.cpp
         FLASHIda/Ms3SendGate.cpp
