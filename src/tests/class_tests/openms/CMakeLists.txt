@@ -165,6 +165,7 @@ target_link_libraries(FLASHIda_Ms3WitnessModel_test nlohmann_json::nlohmann_json
 target_link_libraries(FLASHIda_Ms3SendGate_test nlohmann_json::nlohmann_json)      # ADR-0082: reads the W8 spec
 target_link_libraries(FLASHIda_SpsQuantMs3_test nlohmann_json::nlohmann_json)       # ADR-0080: edits the parsed config
 target_link_libraries(FLASHIda_MassOffset_test nlohmann_json::nlohmann_json)        # ADR-0081: reads the offset vectors
+target_link_libraries(FLASHIda_MethodResolver_test nlohmann_json::nlohmann_json)   # parses the resolved method
 target_link_libraries(FLASHIda_Replay_test nlohmann_json::nlohmann_json)            # engine build 1: reads the replay spec
 
 if (WITH_HDF5)
