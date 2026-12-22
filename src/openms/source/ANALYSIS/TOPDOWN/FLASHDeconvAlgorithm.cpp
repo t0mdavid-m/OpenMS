@@ -151,9 +151,21 @@ void FLASHDeconvAlgorithm::updateMSLevels_(MSExperiment& map)
   current_max_ms_level_ = current_max_ms_level_ > max_ms_level_ ? max_ms_level_ : current_max_ms_level_;
 }
 
+// The median of @p v (the mean of the two middle values for an even count); @p v is reordered
+static double medianOf_(std::vector<float>& v)
+{
+  if (v.empty()) return 0;
+  const Size h = v.size() / 2;
+  std::nth_element(v.begin(), v.begin() + (SignedSize)h, v.end());
+  const double upper = v[h];
+  if (v.size() % 2 == 1) return upper;
+  return ((double)*std::max_element(v.begin(), v.begin() + (SignedSize)h) + upper) / 2;
+}
+
 void FLASHDeconvAlgorithm::filterLowPeaks_(MSExperiment& map)
 {
   OPENMS_LOG_INFO << "Filtering low peaks in spectra ... ";
+  Size noise_filtered_spectra = 0, noise_removed_peaks = 0, noise_filtered_peaks = 0; // MS1 noise filter for ion-counting data (below)
   ThresholdMower threshold_mower_filter;                         // threshold
   Param t_filter_param = threshold_mower_filter.getParameters(); //"threshold", .00001
   t_filter_param.setValue("threshold", 1e-6);
@@ -161,7 +173,7 @@ void FLASHDeconvAlgorithm::filterLowPeaks_(MSExperiment& map)
 
   // the threshold mower (filterPeakMap, spectrum by spectrum) and the trimming below in one parallel pass over the spectra, each thread
   // with its own copy of the mower; dynamic, as the spectra differ much in size
-#pragma omp parallel default(none), shared(map, threshold_mower_filter)
+#pragma omp parallel default(none), shared(map, threshold_mower_filter, noise_filtered_spectra, noise_removed_peaks, noise_filtered_peaks)
   {
     ThresholdMower mower(threshold_mower_filter);
     std::vector<float> intensities; // scratch of the fast path
@@ -183,6 +195,43 @@ void FLASHDeconvAlgorithm::filterLowPeaks_(MSExperiment& map)
       }
       mower.filterSpectrum(it);
       if (it.empty()) continue;
+      // MS1 noise filter for ion-counting centroid data (e.g. Q-TOF): when the intensities are discrete (fewer distinct intensity
+      // values than half the peaks, at least 100 peaks), the peaks at or below twice the median intensity of their own 100-Th block
+      // (the spectrum median for a block with fewer than 20 peaks) are removed. Orbitrap centroid intensities are continuous (distinct
+      // share 0.998-1.000 in 12 files), so it never fires there; on Q-TOF MS1 (share 0.005-0.117) it removes the noise-level peaks that
+      // the max / 1000 threshold below keeps. PigHeartAzo-20171107 (MSV000089252) filtered this way: 5.3x faster, MS2 b/y matches 7.16
+      // vs 7.17 per scan, 249 vs 233 of 304 precursor masses equal to the TopPIC PrSM mass. MSn and profile spectra are not touched.
+      if (it.getMSLevel() == 1 && it.getType(false) == SpectrumSettings::SpectrumType::CENTROID && it.size() >= 100
+          && it.getFloatDataArrays().empty() && it.getStringDataArrays().empty() && it.getIntegerDataArrays().empty())
+      {
+        intensities.clear();
+        for (const auto& p : it)
+          intensities.push_back(p.getIntensity());
+        std::vector<float> distinct(intensities);
+        std::sort(distinct.begin(), distinct.end());
+        const Size distinct_count = (Size)(std::unique(distinct.begin(), distinct.end()) - distinct.begin());
+        if (2 * distinct_count < it.size())
+        {
+          const double spectrum_median = medianOf_(intensities);
+          std::map<long, std::vector<float>> blocks;
+          for (const auto& p : it)
+            blocks[(long)std::floor(p.getMZ() / 100.0)].push_back(p.getIntensity());
+          std::map<long, double> block_level;
+          for (auto& [b, v] : blocks)
+            block_level[b] = v.size() >= 20 ? medianOf_(v) : spectrum_median;
+          const Size before = it.size();
+          it.erase(std::remove_if(it.begin(), it.end(),
+                                  [&block_level](const Peak1D& p) { return p.getIntensity() <= 2.0 * block_level[(long)std::floor(p.getMZ() / 100.0)]; }),
+                   it.end());
+#pragma omp atomic
+          noise_filtered_spectra++;
+#pragma omp atomic
+          noise_removed_peaks += before - it.size();
+#pragma omp atomic
+          noise_filtered_peaks += before;
+          if (it.empty()) continue;
+        }
+      }
       Size count = it.getType(false) == SpectrumSettings::SpectrumType::CENTROID ? max_peak_count_for_centroid_ : max_peak_count_for_profile_;
       // The same result without the two sorts below: with strictly increasing m/z and no data arrays, the sort by position restores
       // the m/z order of the peaks the sort by intensity left, so the result is the peaks above the threshold in their order. The
@@ -230,6 +279,12 @@ void FLASHDeconvAlgorithm::filterLowPeaks_(MSExperiment& map)
     }
   }
   OPENMS_LOG_INFO << "Done" << std::endl;
+  if (noise_filtered_spectra > 0)
+  {
+    OPENMS_LOG_INFO << "MS1 noise filter (discrete intensities, ion-counting data): applied to " << noise_filtered_spectra << " MS1 spectra, "
+                    << noise_removed_peaks << " of " << noise_filtered_peaks << " peaks ("
+                    << (100.0 * (double)noise_removed_peaks / (double)noise_filtered_peaks) << "%) removed" << std::endl;
+  }
 }
 
 int FLASHDeconvAlgorithm::getScanNumber(const MSExperiment& map, Size index)
