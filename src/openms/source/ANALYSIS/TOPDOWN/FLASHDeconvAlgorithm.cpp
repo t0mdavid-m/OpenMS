@@ -1257,12 +1257,13 @@ void FLASHDeconvAlgorithm::findPrecursorPeakGroupsForMSnSpectra_(const MSExperim
     // The raw intensity of a mass's isotope comb at charge c in the isolation window of a survey spectrum (the nearest raw peak within
     // 5 ppm of each isotope position), and whether one of its isotope positions is the isolation target peak (a raw peak within 10 ppm of
     // the target m/z): the window evidence of a candidate, read from the raw spectrum rather than from the deconvolved peak group.
-    auto raw_comb = [&](const MSSpectrum& raw, double m, int c) {
+    // cm: the mass of the charge carrier of the ion mode (+proton in positive mode, -proton in negative mode)
+    auto raw_comb = [&](const MSSpectrum& raw, double m, int c, double cm) {
       double w = 0;
       if (raw.empty() || c <= 0) return w;
       for (int k = 0; k < 80; k++)
       {
-        const double x = (m + k * Constants::ISOTOPE_MASSDIFF_55K_U) / c + Constants::PROTON_MASS_U;
+        const double x = (m + k * Constants::ISOTOPE_MASSDIFF_55K_U) / c + cm;
         if (x < start_mz) continue;
         if (x > end_mz) break;
         const Size j = raw.findNearest(x);
@@ -1270,14 +1271,14 @@ void FLASHDeconvAlgorithm::findPrecursorPeakGroupsForMSnSpectra_(const MSExperim
       }
       return w;
     };
-    auto owns_target = [&](const MSSpectrum& raw, double m, int c) {
+    auto owns_target = [&](const MSSpectrum& raw, double m, int c, double cm) {
       const double t = window_target_mz;
       if (raw.empty() || c <= 0 || t <= 0) return false;
       const Size j = raw.findNearest(t);
       if (std::abs(raw[j].getMZ() - t) > 10e-6 * t) return false;
-      const int k = (int)std::round(((t - Constants::PROTON_MASS_U) * c - m) / Constants::ISOTOPE_MASSDIFF_55K_U);
+      const int k = (int)std::round(((t - cm) * c - m) / Constants::ISOTOPE_MASSDIFF_55K_U);
       if (k < 0) return false;
-      const double x = (m + k * Constants::ISOTOPE_MASSDIFF_55K_U) / c + Constants::PROTON_MASS_U;
+      const double x = (m + k * Constants::ISOTOPE_MASSDIFF_55K_U) / c + cm;
       return std::abs(x - t) <= 10e-6 * t;
     };
 
@@ -1432,12 +1433,13 @@ void FLASHDeconvAlgorithm::findPrecursorPeakGroupsForMSnSpectra_(const MSExperim
       {
         const double m0 = best_pg->getMonoMass();
         const int c0 = int(round(m0 / start_mz));
-        const double w0 = raw_comb(precursor_raw_spec, m0, c0);
+        const double cm = best_pg->isPositive() ? Constants::PROTON_MASS_U : -Constants::PROTON_MASS_U;
+        const double w0 = raw_comb(precursor_raw_spec, m0, c0, cm);
         const std::tuple<const PeakGroup*, const FLASHHelperClasses::LogMzPeak*, int>* top = nullptr;
         double top_w = 0;
         for (const auto& wm : window_masses)
         {
-          const double w = raw_comb(precursor_raw_spec, std::get<0>(wm)->getMonoMass(), std::get<2>(wm));
+          const double w = raw_comb(precursor_raw_spec, std::get<0>(wm)->getMonoMass(), std::get<2>(wm), cm);
           if (w > top_w)
           {
             top_w = w;
@@ -1448,7 +1450,7 @@ void FLASHDeconvAlgorithm::findPrecursorPeakGroupsForMSnSpectra_(const MSExperim
         {
           const double m1 = std::get<0>(*top)->getMonoMass();
           const double d = std::abs(m1 - m0);
-          if ((d >= 13.5 && d <= 18.5) || (owns_target(precursor_raw_spec, m1, std::get<2>(*top)) && ! owns_target(precursor_raw_spec, m0, c0)))
+          if ((d >= 13.5 && d <= 18.5) || (owns_target(precursor_raw_spec, m1, std::get<2>(*top), cm) && ! owns_target(precursor_raw_spec, m0, c0, cm)))
           {
             best_pg = std::get<0>(*top);
             best_peak = std::get<1>(*top);
