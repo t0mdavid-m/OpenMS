@@ -158,12 +158,13 @@ namespace OpenMS
                       << std::endl;
       return;
     }
-    // the charge given (precursor_charge), else the one at which the given mass of the isolated ion (precursor_mass) has the precursor m/z
-    int target_charge = target_precursor_charge_;
+    // the charge given (precursor_charge), else the one at which the given mass of the isolated ion (precursor_mass) has the precursor m/z.
+    // Both options are magnitudes; the polarity is the run's ion mode (the sign of min_charge), as in the normal MSn path.
+    int target_charge = std::abs(target_precursor_charge_);
     if (target_charge == 0)
     {
       const double mz = target_precursor_mz_ > 0 ? target_precursor_mz_ : spec.getPrecursors()[0].getMZ();
-      const double per_charge = mz - FLASHHelperClasses::getChargeMass(true);
+      const double per_charge = mz - FLASHHelperClasses::getChargeMass(is_positive_);
       if (target_precursor_mass_ <= 0 || per_charge <= 0) return;
       target_charge = (int)std::lround(target_precursor_mass_ / per_charge);
       if (target_charge < 1) return;
@@ -181,10 +182,9 @@ namespace OpenMS
       precursor.setMZ(target_precursor_mz_);
     }
 
-    double target_precursor_mass
-      = (precursor.getMZ() - FLASHHelperClasses::getChargeMass(target_charge > 0)) * std::abs(target_charge);
-    precursor.setCharge(target_charge);
-    PeakGroup precursorPeakGroup(1, std::abs(target_charge), target_charge > 0);
+    double target_precursor_mass = (precursor.getMZ() - FLASHHelperClasses::getChargeMass(is_positive_)) * target_charge;
+    precursor.setCharge(is_positive_ ? target_charge : -target_charge);
+    PeakGroup precursorPeakGroup(1, target_charge, is_positive_);
     precursorPeakGroup.push_back(FLASHHelperClasses::LogMzPeak());
     precursorPeakGroup.setMonoisotopicMass(target_precursor_mass);
     precursorPeakGroup.setSNR(1.0);
